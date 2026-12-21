@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "bc-desktop",
-  "version": "0.1.0",
   "identifier": "com.alban.bc-desktop",
   "build": {
     "beforeDevCommand": "bun run dev",
