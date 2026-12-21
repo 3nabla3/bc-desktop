@@ -1,0 +1,5 @@
+"TransferWise ID",Date,"Date Time",Amount,Currency,Description,"Payment Reference","Running Balance","Exchange From","Exchange To","Exchange Rate","Payer Name","Payee Name","Payee Account Number",Merchant,"Card Last Four Digits","Card Holder Full Name",Attachment,Note,"Total fees","Exchange To Amount","Transaction Type","Transaction Details Type"
+CARD-5000000004,28-03-2026,"28-03-2026 14:22:10.123",-23.47,CAD,"Card transaction of 17.00 USD issued by Corner Bakery NYC",,464.03,CAD,USD,0.72430,,,,"Corner Bakery NYC",4321,"Jane Doe",,,0.15,17.00,DEBIT,CARD
+TRANSFER-5000000003,20-03-2026,"20-03-2026 08:05:00.000",200.00,CAD,"Money added to your balance from bank account 777777",777777,487.50,,,,"jane doe",,,,,,,,1.05,,CREDIT,MONEY_ADDED
+CARD-5000000002,10-03-2026,"10-03-2026 18:40:31.950",-12.50,CAD,"Card transaction of 12.50 CAD issued by Green Grocer TORONTO",,287.50,,,,,,,"Green Grocer TORONTO",4321,"Jane Doe",,,0.00,,DEBIT,CARD
+DEPOSIT-5000000001,02-03-2026,"02-03-2026 11:00:00.000",300.00,CAD,"Received money from John Sample with reference 991",991,300.00,,,,"John Sample",,,,,,,,0.00,,CREDIT,DEPOSIT

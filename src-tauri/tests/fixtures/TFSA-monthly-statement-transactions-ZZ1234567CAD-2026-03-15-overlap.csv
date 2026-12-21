@@ -1,0 +1,5 @@
+"date","transaction","description","amount","balance","currency"
+"2026-03-16","DIV","ABCD - Example Index Fund - Total Market ETF: Cash dividend distribution, received on 2026-03-16, record date of 2026-03-09","1.25","760.29","CAD"
+"2026-03-20","SELL","ABCD - Example Index Fund - Total Market ETF: Sold 2.0000 shares at $31.00 per share (executed at 2026-03-20)","62.00","822.29","CAD"
+"2026-03-25","RECALL","ABCD - Example Index Fund - Total Market ETF: Recall of 4.0000 shares (executed at 2026-03-25)","0.0","0.0","ABCD"
+"2026-04-02","EFT","Withdrawal","-100.00","722.29","CAD"

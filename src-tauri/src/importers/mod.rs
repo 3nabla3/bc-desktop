@@ -17,6 +17,7 @@ pub struct Extracted {
     pub importer: String,
     /// Single-posting transactions carry only the source account's posting;
     /// the other side is picked in the review table. Complete ones balance.
+    /// In both, `postings[0]` is the posting on `account` (the dedup key).
     pub txns: Vec<Txn>,
     /// One per balance-column file, dated the day after its latest row.
     pub balances: Vec<Balance>,
