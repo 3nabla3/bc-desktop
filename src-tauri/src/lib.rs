@@ -1,12 +1,28 @@
+mod accounts;
+mod import;
 mod importers;
 mod ledger;
+mod lifecycle;
 mod model;
 mod project;
 mod scaffold;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be the first plugin. A second launch hands its project path to this window.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        use tauri::{Emitter, Manager};
+        if let Some(path) = lifecycle::project_arg(&argv) {
+            let _ = app.emit("open-project", path);
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -16,7 +32,17 @@ pub fn run() {
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![])
+        .invoke_handler(tauri::generate_handler![
+            scaffold::create_project,
+            scaffold::importer_fields,
+            lifecycle::open_project,
+            lifecycle::startup_project,
+            lifecycle::close_project,
+            import::prepare_import,
+            import::commit_import,
+            accounts::load_ledger,
+            accounts::add_account,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
