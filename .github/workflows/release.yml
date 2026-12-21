@@ -40,6 +40,10 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      - name: Run tests
+        run: cargo test
+        working-directory: src-tauri
+
       - run: bun install --frozen-lockfile
 
       - uses: tauri-apps/tauri-action@v1
