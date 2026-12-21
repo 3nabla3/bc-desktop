@@ -30,7 +30,8 @@ pub fn run() {
         .setup(|app| {
             // The updater crate is desktop-only (see Cargo.toml)
             #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

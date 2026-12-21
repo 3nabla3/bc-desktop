@@ -8,7 +8,12 @@ export async function checkForUpdate() {
     if (!update) return;
     const yes = await ask(
       `bc-desktop ${update.version} is available (you have ${update.currentVersion}). Install and restart now?`,
-      { title: "Update available", kind: "info", okLabel: "Install", cancelLabel: "Later" },
+      {
+        title: "Update available",
+        kind: "info",
+        okLabel: "Install",
+        cancelLabel: "Later",
+      },
     );
     if (!yes) return;
     await update.downloadAndInstall();

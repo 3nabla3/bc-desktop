@@ -33,9 +33,7 @@
     ],
     "fileAssociations": [
       {
-        "ext": [
-          "bc-desktop"
-        ],
+        "ext": ["bc-desktop"],
         "name": "bc-desktop project",
         "description": "bc-desktop project",
         "mimeType": "application/x-bc-desktop",

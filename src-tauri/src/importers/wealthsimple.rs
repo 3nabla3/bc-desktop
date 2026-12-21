@@ -146,11 +146,17 @@ pub fn extract(
                 security.price = Some(Amount::new(price, currency));
                 if bought {
                     // The listed price is rounded, so the cost is the cash paid: `{{total}}`.
-                    security.cost = Some(Cost { amount: Some(Amount::new(-amount, currency)), total: true });
+                    security.cost = Some(Cost {
+                        amount: Some(Amount::new(-amount, currency)),
+                        total: true,
+                    });
                     vec![cash, security]
                 } else {
                     // Sales reduce existing lots (`{}`); the difference with their cost is a gain.
-                    security.cost = Some(Cost { amount: None, total: false });
+                    security.cost = Some(Cost {
+                        amount: None,
+                        total: false,
+                    });
                     vec![cash, security, Posting::new(gains, None)]
                 }
             }
@@ -284,7 +290,10 @@ mod tests {
                 Posting {
                     account: "Assets:WS:TFSA:ABCD".into(),
                     amount: amt("8.0000", "ABCD"),
-                    cost: Some(Cost { amount: amt("241.00", "CAD"), total: true }),
+                    cost: Some(Cost {
+                        amount: amt("241.00", "CAD"),
+                        total: true
+                    }),
                     price: amt("30.12", "CAD"),
                 },
             ]

@@ -14,7 +14,10 @@ pub struct Amount {
 
 impl Amount {
     pub fn new(number: Decimal, currency: &str) -> Self {
-        Amount { number, currency: currency.to_string() }
+        Amount {
+            number,
+            currency: currency.to_string(),
+        }
     }
 }
 
@@ -36,7 +39,12 @@ pub struct Posting {
 
 impl Posting {
     pub fn new(account: &str, amount: Option<Amount>) -> Self {
-        Posting { account: account.to_string(), amount, cost: None, price: None }
+        Posting {
+            account: account.to_string(),
+            amount,
+            cost: None,
+            price: None,
+        }
     }
 }
 
@@ -115,9 +123,24 @@ impl Txn {
             let Some(a) = &p.amount else { return true };
             let (n, cur) = match (&p.cost, &p.price) {
                 (Some(Cost { amount: None, .. }), _) => return true,
-                (Some(Cost { amount: Some(c), total }), _) => {
-                    (if *total { if a.number.is_sign_negative() { -c.number } else { c.number } } else { c.number * a.number }, &c.currency)
-                }
+                (
+                    Some(Cost {
+                        amount: Some(c),
+                        total,
+                    }),
+                    _,
+                ) => (
+                    if *total {
+                        if a.number.is_sign_negative() {
+                            -c.number
+                        } else {
+                            c.number
+                        }
+                    } else {
+                        c.number * a.number
+                    },
+                    &c.currency,
+                ),
                 (None, Some(pr)) => (pr.number * a.number, &pr.currency),
                 (None, None) => (a.number, &a.currency),
             };
@@ -141,7 +164,11 @@ impl Txn {
             }
             if let Some(c) = &p.cost {
                 let a = c.amount.as_ref().map(|a| a.to_string()).unwrap_or_default();
-                let _ = if c.total { write!(out, " {{{{{a}}}}}") } else { write!(out, " {{{a}}}") };
+                let _ = if c.total {
+                    write!(out, " {{{{{a}}}}}")
+                } else {
+                    write!(out, " {{{a}}}")
+                };
             }
             if let Some(pr) = &p.price {
                 let _ = write!(out, " @ {pr}");
@@ -168,7 +195,10 @@ mod tests {
                 Posting {
                     account: "Assets:Broker:VFV".into(),
                     amount: Some(Amount::new(Decimal::new(2, 0), "VFV")),
-                    cost: Some(Cost { amount: Some(Amount::new(Decimal::new(20100, 2), "CAD")), total: true }),
+                    cost: Some(Cost {
+                        amount: Some(Amount::new(Decimal::new(20100, 2), "CAD")),
+                        total: true,
+                    }),
                     price: None,
                 },
                 Posting::new("Assets:Broker:Cash", None),
@@ -194,11 +224,26 @@ mod tests {
         };
         // Single leg, and a top-up with its fee: the funding side is missing.
         assert!(!txn(vec![Posting::new("Assets:A", cad(500))]).is_balanced());
-        assert!(!txn(vec![Posting::new("Assets:A", cad(500)), Posting::new("Expenses:Fees", cad(5))]).is_balanced());
-        assert!(txn(vec![Posting::new("Assets:A", cad(500)), Posting::new("Income:B", cad(-500))]).is_balanced());
+        assert!(
+            !txn(vec![
+                Posting::new("Assets:A", cad(500)),
+                Posting::new("Expenses:Fees", cad(5))
+            ])
+            .is_balanced()
+        );
+        assert!(
+            txn(vec![
+                Posting::new("Assets:A", cad(500)),
+                Posting::new("Income:B", cad(-500))
+            ])
+            .is_balanced()
+        );
         // Buy at total cost.
         let mut buy = Posting::new("Assets:VFV", Some(Amount::new(Decimal::new(3, 0), "VFV")));
-        buy.cost = Some(Cost { amount: cad(1000), total: true });
+        buy.cost = Some(Cost {
+            amount: cad(1000),
+            total: true,
+        });
         assert!(txn(vec![Posting::new("Assets:Cash", cad(-1000)), buy]).is_balanced());
     }
 }

@@ -441,7 +441,13 @@ include "missing.beancount"
         );
         let p = &t.postings[0];
         assert_eq!(p.amount, Some(Amount::new(d("2"), "VFV")));
-        assert_eq!(p.cost, Some(Cost { amount: Some(Amount::new(d("100.50"), "CAD")), total: false }));
+        assert_eq!(
+            p.cost,
+            Some(Cost {
+                amount: Some(Amount::new(d("100.50"), "CAD")),
+                total: false
+            })
+        );
         assert_eq!(p.price, Some(Amount::new(d("101"), "CAD")));
         assert_eq!(t.postings[1].price, Some(Amount::new(d("25"), "CAD")));
         assert_eq!(t.postings[2].amount, None);

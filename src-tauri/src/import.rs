@@ -80,7 +80,11 @@ fn inferred(t: &Txn, p: &Posting) -> Option<Posting> {
         .postings
         .iter()
         .filter(|o| !std::ptr::eq(*o, p))
-        .map(|o| o.amount.as_ref().filter(|_| o.cost.is_none() && o.price.is_none()))
+        .map(|o| {
+            o.amount
+                .as_ref()
+                .filter(|_| o.cost.is_none() && o.price.is_none())
+        })
         .collect::<Option<_>>()?;
     let currency = &others.first()?.currency;
     if others.iter().any(|a| &a.currency != currency) {
@@ -313,7 +317,10 @@ fn write_journals(main: &Path, mut entries: Vec<(NaiveDate, String)>) -> std::io
     for (rel, body) in months {
         ledger::append(&ledger_dir(main).join(&rel), &body)?;
         let include = format!("include \"{rel}\"");
-        if !std::fs::read_to_string(main)?.lines().any(|l| l.trim() == include) {
+        if !std::fs::read_to_string(main)?
+            .lines()
+            .any(|l| l.trim() == include)
+        {
             ledger::append(main, &format!("{include}\n"))?;
         }
     }
@@ -418,7 +425,12 @@ mod tests {
         let opened = |accounts: &[&str]| Ledger {
             opens: accounts
                 .iter()
-                .map(|a| Open { date: d(1, 1), account: a.to_string(), currencies: vec![], meta: BTreeMap::new() })
+                .map(|a| Open {
+                    date: d(1, 1),
+                    account: a.to_string(),
+                    currencies: vec![],
+                    meta: BTreeMap::new(),
+                })
                 .collect(),
             ..Ledger::default()
         };
@@ -447,8 +459,15 @@ mod tests {
         // Second commit: appends to existing month files, no new include, no overwrite.
         std::fs::write(&archived, "kept").unwrap();
         let mut to_new = txn(d(1, 7), 2, 0);
-        to_new.postings.push(Posting::new("Assets:Broker:ABCD", None));
-        let notes = commit(&main, &known, &[file(&src, vec![txn(d(1, 6), 1, 0), to_new])]).unwrap();
+        to_new
+            .postings
+            .push(Posting::new("Assets:Broker:ABCD", None));
+        let notes = commit(
+            &main,
+            &known,
+            &[file(&src, vec![txn(d(1, 6), 1, 0), to_new])],
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("accounts.beancount")).unwrap(),
             "2026-01-07 open Assets:Broker:ABCD\n"
@@ -491,10 +510,21 @@ mod tests {
     fn import_counts_infer_elided_leg() {
         // A top-up whose funding side was picked in review: Chequing is elided.
         let mut t = txn(d(3, 1), 20000, 2);
-        t.postings.push(Posting::new("Expenses:Fees", Some(Amount::new(Decimal::new(105, 2), "CAD"))));
+        t.postings.push(Posting::new(
+            "Expenses:Fees",
+            Some(Amount::new(Decimal::new(105, 2), "CAD")),
+        ));
         t.postings.push(Posting::new("Assets:Chequing", None));
         let c = counts(&[t]);
-        assert_eq!(c.get(&("Assets:Chequing".into(), d(3, 1), Decimal::new(-201050, 3).normalize(), "CAD".into())), Some(&1));
+        assert_eq!(
+            c.get(&(
+                "Assets:Chequing".into(),
+                d(3, 1),
+                Decimal::new(-201050, 3).normalize(),
+                "CAD".into()
+            )),
+            Some(&1)
+        );
     }
 
     #[test]

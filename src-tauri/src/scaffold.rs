@@ -17,7 +17,12 @@ fn slug(title: &str) -> String {
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect();
     // Keep the file name well under the 255-byte limit.
-    s.trim_matches('-').chars().take(60).collect::<String>().trim_matches('-').to_string()
+    s.trim_matches('-')
+        .chars()
+        .take(60)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
 }
 
 /// Write a new file, failing if it already exists.
@@ -48,7 +53,10 @@ pub fn create_project(
     if name.is_empty() {
         return Err("title is required".into());
     }
-    if let Some(c) = std::iter::once(&currency).chain(&currencies).find(|c| !valid_currency(c)) {
+    if let Some(c) = std::iter::once(&currency)
+        .chain(&currencies)
+        .find(|c| !valid_currency(c))
+    {
         return Err(format!("invalid currency {c}"));
     }
     let mut seen = std::collections::HashSet::new();

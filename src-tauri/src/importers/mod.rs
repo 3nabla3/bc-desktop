@@ -30,9 +30,17 @@ type ExtractFn = fn(&str, &str, &Open, &[Open]) -> Result<Extracted, String>;
 
 const IMPORTERS: &[(&str, IdentifyFn, ExtractFn)] = &[
     ("scotia-visa", scotia_visa::identify, scotia_visa::extract),
-    ("scotia-chequing", scotia_chequing::identify, scotia_chequing::extract),
+    (
+        "scotia-chequing",
+        scotia_chequing::identify,
+        scotia_chequing::extract,
+    ),
     ("wise", wise::identify, wise::extract),
-    ("wealthsimple", wealthsimple::identify, wealthsimple::extract),
+    (
+        "wealthsimple",
+        wealthsimple::identify,
+        wealthsimple::extract,
+    ),
 ];
 
 fn strip_bom(content: &str) -> &str {
@@ -43,13 +51,22 @@ fn strip_bom(content: &str) -> &str {
 pub fn identify<'a>(file_name: &str, content: &str, opens: &'a [Open]) -> Option<&'a Open> {
     let content = strip_bom(content);
     opens.iter().find(|o| {
-        let Some(name) = o.meta.get("importer") else { return false };
-        IMPORTERS.iter().any(|(n, id, _)| n == name && id(file_name, content, o))
+        let Some(name) = o.meta.get("importer") else {
+            return false;
+        };
+        IMPORTERS
+            .iter()
+            .any(|(n, id, _)| n == name && id(file_name, content, o))
     })
 }
 
 /// Extract with the importer named on `open` (as returned by `identify`).
-pub fn extract(file_name: &str, content: &str, open: &Open, opens: &[Open]) -> Result<Extracted, String> {
+pub fn extract(
+    file_name: &str,
+    content: &str,
+    open: &Open,
+    opens: &[Open],
+) -> Result<Extracted, String> {
     let name = open.meta.get("importer").ok_or("account has no importer")?;
     let (_, _, ex) = IMPORTERS
         .iter()
@@ -64,6 +81,9 @@ pub fn importer_fields() -> Vec<(&'static str, Vec<&'static str>)> {
         ("scotia-visa", vec!["card-last4"]),
         ("scotia-chequing", vec!["account-last4"]),
         ("wise", vec!["fees"]),
-        ("wealthsimple", vec!["account-id", "dividends", "stock-lending", "capital-gains"]),
+        (
+            "wealthsimple",
+            vec!["account-id", "dividends", "stock-lending", "capital-gains"],
+        ),
     ]
 }

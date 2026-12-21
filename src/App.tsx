@@ -49,7 +49,13 @@ function App() {
       const current = screenRef.current;
       const name = (p: string) => p.split(/[\\/]/).pop();
       if (current.kind === "project" && current.project === payload) return;
-      if (current.kind !== "start" && !(await ask(`Close ${current.kind === "project" ? name(current.project) : "the new project wizard"} and open ${name(payload)}?`))) return;
+      if (
+        current.kind !== "start" &&
+        !(await ask(
+          `Close ${current.kind === "project" ? name(current.project) : "the new project wizard"} and open ${name(payload)}?`,
+        ))
+      )
+        return;
       openProject(payload);
     });
     return () => {
@@ -59,9 +65,22 @@ function App() {
 
   return (
     <main className="container">
-      {screen.kind === "start" && <StartScreen message={screen.message} onOpen={openProject} onNew={() => setScreen({ kind: "wizard" })} />}
-      {screen.kind === "wizard" && <Wizard onCreated={openProject} onCancel={() => setScreen({ kind: "start" })} />}
-      {screen.kind === "project" && <ProjectView project={screen.project} onClose={closeProject} />}
+      {screen.kind === "start" && (
+        <StartScreen
+          message={screen.message}
+          onOpen={openProject}
+          onNew={() => setScreen({ kind: "wizard" })}
+        />
+      )}
+      {screen.kind === "wizard" && (
+        <Wizard
+          onCreated={openProject}
+          onCancel={() => setScreen({ kind: "start" })}
+        />
+      )}
+      {screen.kind === "project" && (
+        <ProjectView project={screen.project} onClose={closeProject} />
+      )}
       <span className="app-version">v{version}</span>
     </main>
   );

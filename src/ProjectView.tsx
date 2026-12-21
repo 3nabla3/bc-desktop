@@ -6,7 +6,10 @@ import type { Ledger, Open } from "./types";
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local time
 
-export default function ProjectView(props: { project: string; onClose: () => void }) {
+export default function ProjectView(props: {
+  project: string;
+  onClose: () => void;
+}) {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [error, setError] = useState("");
   const [importers, setImporters] = useState<[string, string[]][]>([]);
@@ -19,7 +22,10 @@ export default function ProjectView(props: { project: string; onClose: () => voi
   const [fields, setFields] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    invoke<Ledger>("load_ledger", { project: props.project }).then(setLedger, (e) => setError(String(e)));
+    invoke<Ledger>("load_ledger", { project: props.project }).then(
+      setLedger,
+      (e) => setError(String(e)),
+    );
     invoke<[string, string[]][]>("importer_fields").then(setImporters);
   }, [props.project]);
 
@@ -32,11 +38,19 @@ export default function ProjectView(props: { project: string; onClose: () => voi
     if (description.trim()) meta.description = description.trim();
     if (importer) {
       meta.importer = importer;
-      for (const f of importerFields) if (fields[f]?.trim()) meta[f] = fields[f].trim();
+      for (const f of importerFields)
+        if (fields[f]?.trim()) meta[f] = fields[f].trim();
     }
-    const open: Open = { date, account: `${root}:${account.trim()}`, currencies: currency.trim() ? [currency.trim()] : [], meta };
+    const open: Open = {
+      date,
+      account: `${root}:${account.trim()}`,
+      currencies: currency.trim() ? [currency.trim()] : [],
+      meta,
+    };
     try {
-      setLedger(await invoke<Ledger>("add_account", { project: props.project, open }));
+      setLedger(
+        await invoke<Ledger>("add_account", { project: props.project, open }),
+      );
       setAccount("");
       setDescription("");
       setImporter("");
@@ -90,20 +104,44 @@ export default function ProjectView(props: { project: string; onClose: () => voi
             value={root}
             onChange={setRoot}
           />
-          <input required aria-label="Account name" placeholder="Bank:Chequing" value={account} onChange={(e) => setAccount(e.target.value)} />
+          <input
+            required
+            aria-label="Account name"
+            placeholder="Bank:Chequing"
+            value={account}
+            onChange={(e) => setAccount(e.target.value)}
+          />
         </label>
         <label>
-          Currency <input placeholder="CAD" value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
+          Currency{" "}
+          <input
+            placeholder="CAD"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+          />
         </label>
         <label>
-          Date <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+          Date{" "}
+          <input
+            type="date"
+            required
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
         </label>
         <label>
-          Description <input value={description} onChange={(e) => setDescription(e.target.value)} />
+          Description{" "}
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
         </label>
         <label>
           Importer{" "}
-          <select value={importer} onChange={(e) => setImporter(e.target.value)}>
+          <select
+            value={importer}
+            onChange={(e) => setImporter(e.target.value)}
+          >
             <option value="">(none)</option>
             {importers.map(([n]) => (
               <option key={n}>{n}</option>
@@ -112,7 +150,11 @@ export default function ProjectView(props: { project: string; onClose: () => voi
         </label>
         {importerFields.map((f) => (
           <label key={f}>
-            {f} <input value={fields[f] ?? ""} onChange={(e) => setFields({ ...fields, [f]: e.target.value })} />
+            {f}{" "}
+            <input
+              value={fields[f] ?? ""}
+              onChange={(e) => setFields({ ...fields, [f]: e.target.value })}
+            />
           </label>
         ))}
         <button type="submit">Add account</button>

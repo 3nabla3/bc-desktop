@@ -14,7 +14,12 @@ type ImportFile = {
   balances: Balance[];
   latest: string;
 };
-type Prepared = { files: ImportFile[]; unrecognized: string[]; errors: string[]; accounts: string[] };
+type Prepared = {
+  files: ImportFile[];
+  unrecognized: string[];
+  errors: string[];
+  accounts: string[];
+};
 type Committed = { errors: string[]; notes: string[] };
 
 const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
@@ -35,7 +40,10 @@ export default function ImportView(props: { project: string }) {
     given.current = [...given.current, ...fresh];
     setError("");
     setResult(null);
-    invoke<Prepared>("prepare_import", { project: props.project, paths: given.current })
+    invoke<Prepared>("prepare_import", {
+      project: props.project,
+      paths: given.current,
+    })
       .then(setPrepared)
       .catch((err) => {
         given.current = given.current.filter((p) => !fresh.includes(p));
@@ -72,12 +80,23 @@ export default function ImportView(props: { project: string }) {
       txns: f.txns.map((t, ti) => {
         const acc = choices[`${f.path}:${ti}`];
         return f.needs_account[ti] && acc
-          ? { ...t, postings: [...t.postings, { account: acc, amount: null, cost: null, price: null }] }
+          ? {
+              ...t,
+              postings: [
+                ...t.postings,
+                { account: acc, amount: null, cost: null, price: null },
+              ],
+            }
           : t;
       }),
     }));
     try {
-      setResult(await invoke<Committed>("commit_import", { project: props.project, files }));
+      setResult(
+        await invoke<Committed>("commit_import", {
+          project: props.project,
+          files,
+        }),
+      );
     } catch (err) {
       setError(String(err));
     }
@@ -87,7 +106,8 @@ export default function ImportView(props: { project: string }) {
     <div>
       <h2>Import</h2>
       <p>
-        Drop CSV files or folders onto the window, or <button onClick={pick}>Select files</button>
+        Drop CSV files or folders onto the window, or{" "}
+        <button onClick={pick}>Select files</button>
         {prepared && <button onClick={clear}>Clear</button>}
       </p>
       {error && <p role="alert">{error}</p>}
@@ -140,7 +160,9 @@ export default function ImportView(props: { project: string }) {
               </h3>
               <p>
                 {f.txns.length} new, {f.duplicates} duplicates hidden
-                {f.balances.map((b) => `; balance ${b.date} ${fmt(b.amount)}`).join("")}
+                {f.balances
+                  .map((b) => `; balance ${b.date} ${fmt(b.amount)}`)
+                  .join("")}
               </p>
               <table>
                 <thead>
@@ -155,14 +177,21 @@ export default function ImportView(props: { project: string }) {
                   {f.txns.map((t, ti) => (
                     <tr key={ti}>
                       <td>{t.date}</td>
-                      <td>{[t.payee, t.narration].filter(Boolean).join(" / ")}</td>
+                      <td>
+                        {[t.payee, t.narration].filter(Boolean).join(" / ")}
+                      </td>
                       <td>{fmt(t.postings[0]?.amount ?? null)}</td>
                       <td>
                         {f.needs_account[ti] ? (
                           <select
                             aria-label="Account"
                             value={choices[`${f.path}:${ti}`] ?? ""}
-                            onChange={(e) => setChoices({ ...choices, [`${f.path}:${ti}`]: e.target.value })}
+                            onChange={(e) =>
+                              setChoices({
+                                ...choices,
+                                [`${f.path}:${ti}`]: e.target.value,
+                              })
+                            }
                           >
                             <option value="">(uncategorized)</option>
                             {prepared.accounts
@@ -184,7 +213,9 @@ export default function ImportView(props: { project: string }) {
               </table>
             </div>
           ))}
-          {prepared.files.length > 0 && <button onClick={commit}>Commit</button>}
+          {prepared.files.length > 0 && (
+            <button onClick={commit}>Commit</button>
+          )}
         </div>
       )}
     </div>

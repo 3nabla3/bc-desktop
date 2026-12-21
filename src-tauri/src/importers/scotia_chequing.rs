@@ -123,10 +123,11 @@ mod tests {
         let ex = super::super::extract(NAME, FILE, &o, &[]).unwrap();
         // 7 rows, one zero.
         assert_eq!(ex.txns.len(), 6);
-        assert!(ex
-            .txns
-            .iter()
-            .all(|t| !t.postings[0].amount.as_ref().unwrap().number.is_zero()));
+        assert!(
+            ex.txns
+                .iter()
+                .all(|t| !t.postings[0].amount.as_ref().unwrap().number.is_zero())
+        );
         assert_eq!(ex.latest, d(12));
         let t = &ex.txns[0];
         assert_eq!((t.date, t.narration.as_str()), (d(12), "withdrawal"));

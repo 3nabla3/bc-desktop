@@ -3,7 +3,12 @@
 export type Amount = { number: string; currency: string };
 // `{}` (amount null), `{per-unit}` or `{{total}}`.
 export type Cost = { amount: Amount | null; total: boolean };
-export type Posting = { account: string; amount: Amount | null; cost: Cost | null; price: Amount | null };
+export type Posting = {
+  account: string;
+  amount: Amount | null;
+  cost: Cost | null;
+  price: Amount | null;
+};
 export type Txn = {
   date: string;
   flag: string;
@@ -12,7 +17,12 @@ export type Txn = {
   meta: Record<string, string>;
   postings: Posting[];
 };
-export type Open = { date: string; account: string; currencies: string[]; meta: Record<string, string> };
+export type Open = {
+  date: string;
+  account: string;
+  currencies: string[];
+  meta: Record<string, string>;
+};
 export type Balance = { date: string; account: string; amount: Amount };
 export type Ledger = {
   title: string | null;

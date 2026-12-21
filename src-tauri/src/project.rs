@@ -36,5 +36,8 @@ pub fn load(file: &Path) -> Result<Project, String> {
     if settings.format > FORMAT {
         return Err(format!("{} needs a newer bc-desktop", file.display()));
     }
-    Ok(Project { file: file.to_path_buf(), settings })
+    Ok(Project {
+        file: file.to_path_buf(),
+        settings,
+    })
 }
