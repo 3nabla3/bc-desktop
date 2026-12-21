@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { ask } from "@tauri-apps/plugin-dialog";
 import StartScreen from "./StartScreen";
 import Wizard from "./Wizard";
 import ProjectView from "./ProjectView";
@@ -15,15 +18,50 @@ function App() {
   const [version, setVersion] = useState("");
   const [screen, setScreen] = useState<Screen>({ kind: "start" });
 
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+
+  // Validates and remembers the project; on error, back to the start screen with the message.
+  async function openProject(path: string) {
+    try {
+      await invoke("open_project", { path });
+      setScreen({ kind: "project", project: path });
+    } catch (e) {
+      setScreen({ kind: "start", message: String(e) });
+    }
+  }
+
+  async function closeProject() {
+    await invoke("close_project");
+    setScreen({ kind: "start" });
+  }
+
   useEffect(() => {
     getVersion().then(setVersion);
+    invoke<string | null>("startup_project").then(
+      (path) => {
+        if (path) openProject(path);
+      },
+      (message) => setScreen({ kind: "start", message: String(message) }),
+    );
+    // A second launch (e.g. double-clicking another .bc-desktop file) lands here.
+    const unlisten = listen<string>("open-project", async ({ payload }) => {
+      const current = screenRef.current;
+      const name = (p: string) => p.split(/[\\/]/).pop();
+      if (current.kind === "project" && current.project === payload) return;
+      if (current.kind !== "start" && !(await ask(`Close ${current.kind === "project" ? name(current.project) : "the new project wizard"} and open ${name(payload)}?`))) return;
+      openProject(payload);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
   return (
     <main className="container">
-      {screen.kind === "start" && <StartScreen message={screen.message} onOpen={(project) => setScreen({ kind: "project", project })} onNew={() => setScreen({ kind: "wizard" })} />}
-      {screen.kind === "wizard" && <Wizard onCreated={(project) => setScreen({ kind: "project", project })} onCancel={() => setScreen({ kind: "start" })} />}
-      {screen.kind === "project" && <ProjectView project={screen.project} onClose={() => setScreen({ kind: "start" })} />}
+      {screen.kind === "start" && <StartScreen message={screen.message} onOpen={openProject} onNew={() => setScreen({ kind: "wizard" })} />}
+      {screen.kind === "wizard" && <Wizard onCreated={openProject} onCancel={() => setScreen({ kind: "start" })} />}
+      {screen.kind === "project" && <ProjectView project={screen.project} onClose={closeProject} />}
       <span className="app-version">v{version}</span>
     </main>
   );

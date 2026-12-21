@@ -24,15 +24,23 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
-    "macOS": {
-      "signingIdentity": "-"
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "bc-desktop"
+        ],
+        "name": "bc-desktop project",
+        "description": "bc-desktop project",
+        "mimeType": "application/x-bc-desktop",
+        "role": "Editor"
+      }
     ]
   },
   "plugins": {
