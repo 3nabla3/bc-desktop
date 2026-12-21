@@ -20,6 +20,8 @@ export default function ProjectView(props: {
   const [description, setDescription] = useState("");
   const [importer, setImporter] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
+  // The open being edited, as loaded; null when adding.
+  const [editing, setEditing] = useState<Open | null>(null);
 
   useEffect(() => {
     invoke<Ledger>("load_ledger", { project: props.project }).then(
@@ -29,12 +31,45 @@ export default function ProjectView(props: {
     invoke<[string, string[]][]>("importer_fields").then(setImporters);
   }, [props.project]);
 
-  const importerFields = importers.find(([n]) => n === importer)?.[1] ?? [];
+  const fieldsOf = (name: string | undefined) =>
+    importers.find(([n]) => n === name)?.[1] ?? [];
+  const importerFields = fieldsOf(importer);
 
-  async function addAccount(e: React.FormEvent) {
+  function resetForm() {
+    setEditing(null);
+    setRoot("Assets");
+    setAccount("");
+    setCurrency("");
+    setDate(today());
+    setDescription("");
+    setImporter("");
+    setFields({});
+  }
+
+  function edit(o: Open) {
+    const [r, ...rest] = o.account.split(":");
+    setEditing(o);
+    setRoot(r);
+    setAccount(rest.join(":"));
+    setCurrency(o.currencies.join(","));
+    setDate(o.date);
+    setDescription(o.meta.description ?? "");
+    setImporter(o.meta.importer ?? "");
+    setFields(o.meta);
+  }
+
+  async function save(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    const meta: Record<string, string> = {};
+    // Keys the form doesn't manage pass through untouched.
+    const meta: Record<string, string> = { ...editing?.meta };
+    for (const k of [
+      "description",
+      "importer",
+      ...fieldsOf(editing?.meta.importer),
+    ])
+      delete meta[k];
+    // shortcut: trimming re-quotes an untouched value that has edge spaces; compare untrimmed if that matters.
     if (description.trim()) meta.description = description.trim();
     if (importer) {
       meta.importer = importer;
@@ -44,17 +79,22 @@ export default function ProjectView(props: {
     const open: Open = {
       date,
       account: `${root}:${account.trim()}`,
-      currencies: currency.trim() ? [currency.trim()] : [],
+      currencies: currency
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean),
       meta,
     };
     try {
       setLedger(
-        await invoke<Ledger>("add_account", { project: props.project, open }),
+        await invoke<Ledger>(
+          editing ? "update_account" : "add_account",
+          editing
+            ? { project: props.project, before: editing, after: open }
+            : { project: props.project, open },
+        ),
       );
-      setAccount("");
-      setDescription("");
-      setImporter("");
-      setFields({});
+      resetForm();
     } catch (e) {
       setError(String(e));
     }
@@ -81,6 +121,7 @@ export default function ProjectView(props: {
             <th>Currency</th>
             <th>Opened</th>
             <th>Importer</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -90,22 +131,29 @@ export default function ProjectView(props: {
               <td>{o.currencies.join(", ")}</td>
               <td>{o.date}</td>
               <td>{o.meta.importer ?? ""}</td>
+              <td>
+                <button type="button" onClick={() => edit(o)}>
+                  Edit
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
 
-      <h2>Add account</h2>
-      <form onSubmit={addAccount}>
+      <h2>{editing ? `Edit ${editing.account}` : "Add account"}</h2>
+      <form onSubmit={save}>
         <label>
           Name{" "}
           <RootSelect
             roots={["Assets", "Liabilities", "Equity", "Income", "Expenses"]}
             value={root}
             onChange={setRoot}
+            disabled={!!editing}
           />
           <input
             required
+            readOnly={!!editing}
             aria-label="Account name"
             placeholder="Bank:Chequing"
             value={account}
@@ -157,7 +205,12 @@ export default function ProjectView(props: {
             />
           </label>
         ))}
-        <button type="submit">Add account</button>
+        <button type="submit">{editing ? "Save" : "Add account"}</button>
+        {editing && (
+          <button type="button" onClick={resetForm}>
+            Cancel
+          </button>
+        )}
       </form>
 
       <ImportView project={props.project} />
