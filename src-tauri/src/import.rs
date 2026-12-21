@@ -1,0 +1,398 @@
+//! Import flow: prepare (identify, extract, dedup) and commit (journals,
+//! includes, archived copies).
+
+use crate::model::{Balance, Posting, Txn};
+use crate::{importers, ledger, project};
+use chrono::{Datelike, NaiveDate};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+/// One recognized source file. Sent to the review table and back to commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportFile {
+    pub path: String,
+    pub account: String,
+    pub importer: String,
+    /// New rows only (duplicates removed).
+    pub txns: Vec<Txn>,
+    /// Rows hidden because the ledger already has them.
+    #[serde(default)]
+    pub duplicates: usize,
+    pub balances: Vec<Balance>,
+    pub latest: NaiveDate,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Prepared {
+    pub files: Vec<ImportFile>,
+    pub unrecognized: Vec<String>,
+    pub errors: Vec<String>,
+    /// Open account names, for the category dropdown.
+    pub accounts: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Committed {
+    /// Ledger errors after re-parsing.
+    pub errors: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+const UNCATEGORIZED: &str = "Expenses:Uncategorized";
+
+type Key = (String, NaiveDate, Decimal, String);
+
+fn key(p: &Posting, date: NaiveDate) -> Option<Key> {
+    let a = p.amount.as_ref()?;
+    Some((
+        p.account.clone(),
+        date,
+        a.number.normalize(),
+        a.currency.clone(),
+    ))
+}
+
+/// How many postings with each (account, date, amount) the ledger has.
+fn counts(txns: &[Txn]) -> HashMap<Key, usize> {
+    let mut c = HashMap::new();
+    for t in txns {
+        for k in t.postings.iter().filter_map(|p| key(p, t.date)) {
+            *c.entry(k).or_default() += 1;
+        }
+    }
+    c
+}
+
+/// Multiset dedup on `postings[0]`: for each key, the first n rows (file
+/// order) are taken as the n already in `seen`; the rest are new. Kept rows
+/// are then added to `seen`, so overlapping files in one drop import once.
+fn dedup(seen: &mut HashMap<Key, usize>, new: Vec<Txn>) -> (Vec<Txn>, usize) {
+    let mut left = seen.clone();
+    let mut hidden = 0;
+    let mut kept = vec![];
+    for t in new {
+        let k = t.postings.first().and_then(|p| key(p, t.date));
+        match k.and_then(|k| left.get_mut(&k)).filter(|n| **n > 0) {
+            Some(n) => {
+                *n -= 1;
+                hidden += 1;
+            }
+            None => kept.push(t),
+        }
+    }
+    for k in kept.iter().filter_map(|t| key(t.postings.first()?, t.date)) {
+        *seen.entry(k).or_default() += 1;
+    }
+    (kept, hidden)
+}
+
+#[tauri::command]
+pub fn prepare_import(project: String, paths: Vec<String>) -> Result<Prepared, String> {
+    let project = project::load(Path::new(&project))?;
+    let ledger = ledger::load(&project.ledger_path());
+    let mut seen = counts(&ledger.txns);
+    let mut out = Prepared {
+        files: vec![],
+        unrecognized: vec![],
+        errors: vec![],
+        accounts: ledger.opens.iter().map(|o| o.account.clone()).collect(),
+    };
+    for path in paths {
+        let name = Path::new(&path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                out.errors.push(format!("{path}: {e}"));
+                continue;
+            }
+        };
+        let Some(open) = importers::identify(&name, &content, &ledger.opens) else {
+            out.unrecognized.push(path);
+            continue;
+        };
+        match importers::extract(&name, &content, open, &ledger.opens) {
+            Ok(ex) => {
+                let (txns, duplicates) = dedup(&mut seen, ex.txns);
+                out.files.push(ImportFile {
+                    path,
+                    account: ex.account,
+                    importer: ex.importer,
+                    txns,
+                    duplicates,
+                    balances: ex
+                        .balances
+                        .into_iter()
+                        .filter(|b| !ledger.balances.contains(b))
+                        .collect(),
+                    latest: ex.latest,
+                });
+            }
+            Err(e) => out.errors.push(format!("{path}: {e}")),
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committed, String> {
+    let project = project::load(Path::new(&project))?;
+    let main = project.ledger_path();
+    let documents = ledger::load(&main).documents;
+    let notes = commit(&main, documents.as_deref(), &files).map_err(|e| e.to_string())?;
+    Ok(Committed {
+        errors: ledger::load(&main).errors,
+        notes,
+    })
+}
+
+fn commit(
+    main: &Path,
+    documents: Option<&str>,
+    files: &[ImportFile],
+) -> std::io::Result<Vec<String>> {
+    let mut entries = vec![];
+    let mut notes = vec![];
+    for f in files {
+        for t in &f.txns {
+            let mut t = t.clone();
+            if t.postings.len() == 1 {
+                t.postings.push(Posting::new(UNCATEGORIZED, None));
+                t.flag = '!';
+            }
+            entries.push((t.date, t.to_beancount()));
+        }
+        entries.extend(f.balances.iter().map(|b| (b.date, b.to_beancount())));
+        notes.push(format!(
+            "{}: {} transactions, {} balances",
+            f.account,
+            f.txns.len(),
+            f.balances.len()
+        ));
+    }
+    write_journals(main, entries)?;
+
+    let docs = ledger_dir(main).join(documents.unwrap_or("documents"));
+    for f in files {
+        let dest = archive_path(&docs, f);
+        // Never overwrite: a re-dropped file is already archived.
+        if dest.exists() {
+            notes.push(format!("already archived, skipped: {}", dest.display()));
+            continue;
+        }
+        std::fs::create_dir_all(dest.parent().unwrap_or(&docs))?;
+        std::fs::copy(&f.path, &dest)?;
+        notes.push(format!("archived: {}", dest.display()));
+    }
+    Ok(notes)
+}
+
+fn ledger_dir(main: &Path) -> &Path {
+    main.parent().unwrap_or(Path::new("."))
+}
+
+/// Append entries to `journals/YYYY/YYYY-MM.beancount` (next to the main
+/// ledger), sorted by date, one append per month. A new month file gets its
+/// `include` appended to the main ledger.
+fn write_journals(main: &Path, mut entries: Vec<(NaiveDate, String)>) -> std::io::Result<()> {
+    entries.sort_by_key(|e| e.0);
+    let mut months: BTreeMap<String, String> = BTreeMap::new();
+    for (d, text) in entries {
+        let body = months
+            .entry(format!(
+                "journals/{}/{}.beancount",
+                d.year(),
+                d.format("%Y-%m")
+            ))
+            .or_default();
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&text);
+    }
+    for (rel, body) in months {
+        let path = ledger_dir(main).join(&rel);
+        let is_new = !path.exists();
+        ledger::append(&path, &body)?;
+        if is_new {
+            ledger::append(main, &format!("include \"{rel}\"\n"))?;
+        }
+    }
+    Ok(())
+}
+
+/// `<docs>/<Account/Path>/<latest>.<importer>.<original name>`.
+fn archive_path(docs: &Path, f: &ImportFile) -> PathBuf {
+    let name = Path::new(&f.path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    docs.join(f.account.replace(':', "/"))
+        .join(format!("{}.{}.{}", f.latest, f.importer, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Amount;
+
+    fn d(m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, m, day).unwrap()
+    }
+
+    fn txn(date: NaiveDate, num: i64, scale: u32) -> Txn {
+        Txn {
+            date,
+            flag: '*',
+            payee: None,
+            narration: format!("row {num}"),
+            meta: Default::default(),
+            postings: vec![Posting::new(
+                "Assets:Bank",
+                Some(Amount::new(Decimal::new(num, scale), "CAD")),
+            )],
+        }
+    }
+
+    #[test]
+    fn import_dedup_same_rows_is_empty() {
+        let rows = vec![
+            txn(d(1, 1), -500, 2),
+            txn(d(1, 1), -500, 2),
+            txn(d(1, 2), 100, 0),
+        ];
+        let mut seen = counts(&rows);
+        let (kept, hidden) = dedup(&mut seen, rows.clone());
+        assert!(kept.is_empty());
+        assert_eq!(hidden, 3);
+    }
+
+    #[test]
+    fn import_dedup_overlap_keeps_only_extra() {
+        // Ledger has one -5.00 on Jan 1 (written as -5.0, and narration differs).
+        let mut existing = txn(d(1, 1), -50, 1);
+        existing.narration = "edited by hand".into();
+        let mut seen = counts(&[existing]);
+        let new = vec![
+            txn(d(1, 1), -500, 2),
+            txn(d(1, 1), -500, 2),
+            txn(d(1, 3), 700, 2),
+        ];
+        let (kept, hidden) = dedup(&mut seen, new.clone());
+        assert_eq!(hidden, 1);
+        assert_eq!(kept, vec![new[1].clone(), new[2].clone()]);
+        // A second overlapping file in the same drop adds nothing.
+        let (kept, hidden) = dedup(&mut seen, new);
+        assert!(kept.is_empty());
+        assert_eq!(hidden, 3);
+    }
+
+    fn file(path: &Path, txns: Vec<Txn>) -> ImportFile {
+        ImportFile {
+            path: path.to_string_lossy().into(),
+            account: "Assets:Bank".into(),
+            importer: "scotia-chequing".into(),
+            txns,
+            duplicates: 0,
+            balances: vec![Balance {
+                date: d(2, 11),
+                account: "Assets:Bank".into(),
+                amount: Amount::new(Decimal::new(1234, 2), "CAD"),
+            }],
+            latest: d(2, 10),
+        }
+    }
+
+    #[test]
+    fn import_commit_writes_journals_includes_and_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("ledger.beancount");
+        std::fs::write(&main, "option \"title\" \"T\"\n").unwrap();
+        let src = dir.path().join("in.csv");
+        std::fs::write(&src, "a,b\n").unwrap();
+
+        let mut categorized = txn(d(2, 10), 300, 2);
+        categorized
+            .postings
+            .push(Posting::new("Income:Salary", None));
+        let f = file(&src, vec![categorized, txn(d(1, 5), -500, 2)]);
+        commit(&main, None, &[f.clone()]).unwrap();
+
+        let jan =
+            std::fs::read_to_string(dir.path().join("journals/2026/2026-01.beancount")).unwrap();
+        assert_eq!(
+            jan,
+            "2026-01-05 ! \"row -500\"\n  Assets:Bank  -5 CAD\n  Expenses:Uncategorized\n"
+        );
+        let feb =
+            std::fs::read_to_string(dir.path().join("journals/2026/2026-02.beancount")).unwrap();
+        assert!(
+            feb.starts_with("2026-02-10 * \"row 300\"\n  Assets:Bank  3 CAD\n  Income:Salary\n\n")
+        );
+        assert!(feb.ends_with("2026-02-11 balance Assets:Bank  12.34 CAD\n"));
+        let archived = dir
+            .path()
+            .join("documents/Assets/Bank/2026-02-10.scotia-chequing.in.csv");
+        assert_eq!(archive_path(&dir.path().join("documents"), &f), archived);
+        assert!(archived.exists());
+
+        // Second commit: appends to existing month files, no new include, no overwrite.
+        std::fs::write(&archived, "kept").unwrap();
+        let notes = commit(
+            &main,
+            Some("documents"),
+            &[file(&src, vec![txn(d(1, 6), 1, 0)])],
+        )
+        .unwrap();
+        let jan =
+            std::fs::read_to_string(dir.path().join("journals/2026/2026-01.beancount")).unwrap();
+        assert!(jan.ends_with("Expenses:Uncategorized\n\n2026-01-06 ! \"row 1\"\n  Assets:Bank  1 CAD\n  Expenses:Uncategorized\n"));
+        let ledger = std::fs::read_to_string(&main).unwrap();
+        assert_eq!(
+            ledger
+                .matches("include \"journals/2026/2026-01.beancount\"")
+                .count(),
+            1
+        );
+        assert_eq!(
+            ledger
+                .matches("include \"journals/2026/2026-02.beancount\"")
+                .count(),
+            1
+        );
+        assert_eq!(std::fs::read_to_string(&archived).unwrap(), "kept");
+        assert!(notes.iter().any(|n| n.starts_with("already archived")));
+    }
+    #[test]
+    fn import_dedup_chequing_fixtures() {
+        let open = crate::model::Open {
+            date: d(1, 1),
+            account: "Assets:Scotia:Chequing".into(),
+            currencies: vec!["CAD".into()],
+            meta: BTreeMap::from([
+                ("importer".into(), "scotia-chequing".into()),
+                ("account-last4".into(), "7350".into()),
+            ]),
+        };
+        let fixture = |name: &str| {
+            let text = std::fs::read_to_string(format!("tests/fixtures/{name}")).unwrap();
+            importers::extract(name, &text, &open, &[open.clone()])
+                .unwrap()
+                .txns
+        };
+        let base = fixture("scotia-chequing_7350_031426.csv");
+        let overlap = fixture("scotia-chequing_7350_032126-overlap.csv");
+        // Ledger already holds the base file.
+        let mut seen = counts(&base);
+        let (kept, hidden) = dedup(&mut seen, base.clone());
+        assert_eq!((kept.len(), hidden), (0, base.len()));
+        let total = overlap.len();
+        let (kept, hidden) = dedup(&mut seen, overlap);
+        assert!(hidden > 0 && !kept.is_empty() && kept.len() + hidden == total);
+    }
+}
