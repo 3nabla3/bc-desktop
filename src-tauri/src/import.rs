@@ -39,8 +39,8 @@ pub struct Prepared {
 
 #[derive(Debug, Serialize)]
 pub struct Committed {
-    /// Ledger errors after re-parsing.
-    pub errors: Vec<String>,
+    /// The ledger re-parsed after the write; its errors included.
+    pub ledger: Ledger,
     pub notes: Vec<String>,
 }
 
@@ -220,7 +220,7 @@ pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committe
     crate::accounts::writable(&ledger)?;
     let notes = commit(&main, &ledger, &files).map_err(|e| e.to_string())?;
     Ok(Committed {
-        errors: ledger::load(&main).errors,
+        ledger: ledger::load(&main),
         notes,
     })
 }
