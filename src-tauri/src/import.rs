@@ -7,7 +7,7 @@ use crate::{importers, ledger, project};
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// One recognized source file. Sent to the review table and back to commit.
@@ -113,10 +113,35 @@ fn dedup(seen: &mut HashMap<Key, usize>, new: Vec<Txn>) -> (Vec<Txn>, usize) {
     (kept, hidden)
 }
 
+/// Appends the `.csv` files under `dir` to `out`, subfolders included, in
+/// name order. Symlinks (no loops) and anything under `skip` are left out.
+fn csv_files(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut entries = std::fs::read_dir(dir)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort();
+    for p in entries {
+        let meta = std::fs::symlink_metadata(&p)?;
+        if meta.is_symlink() || p.starts_with(skip) {
+            continue;
+        }
+        if meta.is_dir() {
+            csv_files(&p, skip, out)?;
+        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")) {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// Dropped or picked paths. A folder is expanded to its `.csv` files outside
+/// the documents folder (archived copies); a file given by itself is always
+/// kept. Each file appears once, at its first position.
 #[tauri::command]
 pub fn prepare_import(project: String, paths: Vec<String>) -> Result<Prepared, String> {
     let project = project::load(Path::new(&project))?;
-    let ledger = ledger::load(&project.ledger_path());
+    let main = project.ledger_path();
+    let ledger = ledger::load(&main);
     let mut seen = counts(&ledger.txns);
     let mut out = Prepared {
         files: vec![],
@@ -124,7 +149,25 @@ pub fn prepare_import(project: String, paths: Vec<String>) -> Result<Prepared, S
         errors: vec![],
         accounts: ledger.opens.iter().map(|o| o.account.clone()).collect(),
     };
+    let docs = docs_dir(&main, &ledger);
+    let docs = std::fs::canonicalize(&docs).unwrap_or(docs);
+    let mut files = vec![];
     for path in paths {
+        let p = PathBuf::from(&path);
+        if !p.is_dir() {
+            files.push(p);
+            continue;
+        }
+        // Canonical, so its entries compare with the canonical `docs`.
+        let found = std::fs::canonicalize(&p).and_then(|dir| csv_files(&dir, &docs, &mut files));
+        if let Err(e) = found {
+            out.errors.push(format!("{path}: {e}"));
+        }
+    }
+    let mut given = HashSet::new();
+    files.retain(|p| given.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+    for path in files {
+        let path = path.to_string_lossy().into_owned();
         let name = Path::new(&path)
             .file_name()
             .unwrap_or_default()
@@ -181,7 +224,7 @@ fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result
     let mut notes = vec![];
     // Archive first: a failure here leaves the journals untouched, and a
     // retry skips the copies already made.
-    let docs = ledger_dir(main).join(ledger.documents.as_deref().unwrap_or("documents"));
+    let docs = docs_dir(main, ledger);
     for f in files {
         let dest = archive_path(&docs, f);
         // Never overwrite: a re-dropped file is already archived.
@@ -241,6 +284,10 @@ fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result
 
 fn ledger_dir(main: &Path) -> &Path {
     main.parent().unwrap_or(Path::new("."))
+}
+
+fn docs_dir(main: &Path, ledger: &Ledger) -> PathBuf {
+    ledger_dir(main).join(ledger.documents.as_deref().unwrap_or("documents"))
 }
 
 /// Append entries to `journals/YYYY/YYYY-MM.beancount` (next to the main
@@ -425,6 +472,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&archived).unwrap(), "kept");
         assert!(notes.iter().any(|n| n.starts_with("already archived")));
     }
+    #[test]
+    fn import_csv_files_walks_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for f in ["b.csv", "notes.txt", "sub/a.CSV", "documents/old.csv"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root, root.join("sub/loop")).unwrap();
+        let mut out = vec![];
+        csv_files(root, &root.join("documents"), &mut out).unwrap();
+        assert_eq!(out, vec![root.join("b.csv"), root.join("sub/a.CSV")]);
+    }
+
     #[test]
     fn import_counts_infer_elided_leg() {
         // A top-up whose funding side was picked in review: Chequing is elided.

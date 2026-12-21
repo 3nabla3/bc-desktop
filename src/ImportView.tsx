@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open } from "@tauri-apps/plugin-dialog";
 import type { Amount, Balance, Txn } from "./types";
 
 type ImportFile = {
@@ -20,34 +21,56 @@ const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
 
 export default function ImportView(props: { project: string }) {
   const [prepared, setPrepared] = useState<Prepared | null>(null);
-  // Chosen counter-account per unbalanced row, keyed "file:row".
+  // Chosen counter-account per unbalanced row, keyed "path:row".
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [result, setResult] = useState<Committed | null>(null);
   const [error, setError] = useState("");
+  // Files and folders given so far; a ref so the drop listener sees the latest.
+  const given = useRef<string[]>([]);
+
+  // Re-prepares old paths first, so dedup leaves the rows already shown unchanged.
+  function add(paths: string[]) {
+    const fresh = paths.filter((p) => !given.current.includes(p));
+    if (!fresh.length) return;
+    given.current = [...given.current, ...fresh];
+    setError("");
+    setResult(null);
+    invoke<Prepared>("prepare_import", { project: props.project, paths: given.current })
+      .then(setPrepared)
+      .catch((err) => {
+        given.current = given.current.filter((p) => !fresh.includes(p));
+        setError(String(err));
+      });
+  }
+
+  function clear() {
+    given.current = [];
+    setPrepared(null);
+    setChoices({});
+  }
 
   useEffect(() => {
     const unlisten = getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type !== "drop") return;
-      setError("");
-      setResult(null);
-      setChoices({});
-      invoke<Prepared>("prepare_import", { project: props.project, paths: e.payload.paths })
-        .then(setPrepared)
-        .catch((err) => setError(String(err)));
+      if (e.payload.type === "drop") add(e.payload.paths);
     });
     return () => {
       unlisten.then((f) => f());
     };
   }, [props.project]);
 
+  async function pick() {
+    const files = await open({ directory: false, multiple: true });
+    if (files) add(files);
+  }
+
   async function commit() {
     if (!prepared) return;
     // Clear first: a second click (or a failed retry) must never append twice.
-    setPrepared(null);
-    const files = prepared.files.map((f, fi) => ({
+    clear();
+    const files = prepared.files.map((f) => ({
       ...f,
       txns: f.txns.map((t, ti) => {
-        const acc = choices[`${fi}:${ti}`];
+        const acc = choices[`${f.path}:${ti}`];
         return f.needs_account[ti] && acc
           ? { ...t, postings: [...t.postings, { account: acc, amount: null, cost: null, price: null }] }
           : t;
@@ -63,7 +86,10 @@ export default function ImportView(props: { project: string }) {
   return (
     <div>
       <h2>Import</h2>
-      <p>Drop CSV files onto the window.</p>
+      <p>
+        Drop CSV files or folders onto the window, or <button onClick={pick}>Select files</button>
+        {prepared && <button onClick={clear}>Clear</button>}
+      </p>
       {error && <p role="alert">{error}</p>}
       {result && (
         <div>
@@ -107,7 +133,7 @@ export default function ImportView(props: { project: string }) {
               </ul>
             </>
           )}
-          {prepared.files.map((f, fi) => (
+          {prepared.files.map((f) => (
             <div key={f.path}>
               <h3>
                 {f.path} → {f.account} ({f.importer})
@@ -135,8 +161,8 @@ export default function ImportView(props: { project: string }) {
                         {f.needs_account[ti] ? (
                           <select
                             aria-label="Account"
-                            value={choices[`${fi}:${ti}`] ?? ""}
-                            onChange={(e) => setChoices({ ...choices, [`${fi}:${ti}`]: e.target.value })}
+                            value={choices[`${f.path}:${ti}`] ?? ""}
+                            onChange={(e) => setChoices({ ...choices, [`${f.path}:${ti}`]: e.target.value })}
                           >
                             <option value="">(uncategorized)</option>
                             {prepared.accounts
