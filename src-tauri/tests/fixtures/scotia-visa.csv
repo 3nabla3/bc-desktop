@@ -1,0 +1,7 @@
+﻿Filter,Date,Description,Sub-description,Status,Type of Transaction,Amount,Associated card number
+"March 2026, From date=2026-03-01, To date=2026-03-14","2026-03-14","maple grocer 0042        ","Lakeview On","posted","Debit","23.17","************4821"
+"","2026-03-14","pending diner            ","Lakeview On","pending","Debit","31.00","************4821"
+"","2026-03-12","payment thank you        ","","posted","Credit","-500.00","************4821"
+"","2026-03-09","northwind books          ","Online","posted","Debit","42.50","************4821"
+"","2026-03-05","lantern cafe             ","Lakeview On (Google Pay)","posted","Debit","6.75","************4821"
+"","2026-03-02","transit pass             ","Lakeview On","posted","Debit","94.00","************4821"

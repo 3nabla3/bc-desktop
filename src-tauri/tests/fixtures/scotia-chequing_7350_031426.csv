@@ -1,0 +1,8 @@
+﻿Filter,Date,Description,Sub-description,Type of Transaction,Amount,Balance
+"March 2026, From date=2026-03-01, To date=2026-03-14","2026-03-12","withdrawal","Free Interac E-Transfer ","Debit","-60.00","1245.42"
+"","2026-03-12","withdrawal","Free Interac E-Transfer ","Debit","-45.00","1305.42"
+"","2026-03-10","interest","","Credit","0.42","1350.42"
+"","2026-03-09","withdrawal","Rent Co Ltd ","Debit","-1400.00","1350.00"
+"","2026-03-05","service charge","Monthly fee waived ","Debit","0.00","2750.00"
+"","2026-03-02","withdrawal","Free Interac E-Transfer ","Debit","-300.00","2750.00"
+"","2026-03-02","payroll deposit","Northwind Corp ","Credit","1850.00","3050.00"
