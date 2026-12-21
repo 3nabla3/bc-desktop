@@ -42,6 +42,8 @@ export default function ImportView(props: { project: string }) {
 
   async function commit() {
     if (!prepared) return;
+    // Clear first: a second click (or a failed retry) must never append twice.
+    setPrepared(null);
     const files = prepared.files.map((f, fi) => ({
       ...f,
       txns: f.txns.map((t, ti) => {
@@ -53,7 +55,6 @@ export default function ImportView(props: { project: string }) {
     }));
     try {
       setResult(await invoke<Committed>("commit_import", { project: props.project, files }));
-      setPrepared(null);
     } catch (err) {
       setError(String(err));
     }

@@ -12,10 +12,11 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Must be the first plugin. A second launch hands its project path to this window.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         use tauri::{Emitter, Manager};
         if let Some(path) = lifecycle::project_arg(&argv) {
-            let _ = app.emit("open-project", path);
+            // A relative path is relative to the second launch's cwd, not ours.
+            let _ = app.emit("open-project", std::path::Path::new(&cwd).join(path));
         }
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.unminimize();

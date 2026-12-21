@@ -51,7 +51,9 @@ fn startup(args: &[String], dir: &Path) -> Result<Option<String>, String> {
 
 #[tauri::command]
 pub fn open_project(app: AppHandle, path: String) -> Result<Project, String> {
-    let project = project::load(Path::new(&path))?;
+    // Absolute, so the next launch (another cwd) still finds it.
+    let path = std::path::absolute(&path).map_err(|e| format!("{path}: {e}"))?;
+    let project = project::load(&path)?;
     remember(&config_dir(&app)?, &project.file)?;
     Ok(project)
 }

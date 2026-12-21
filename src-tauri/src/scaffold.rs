@@ -1,5 +1,6 @@
 //! Creates a new project folder (onboarding wizard).
 
+use crate::accounts::{valid_currency, validate_open};
 use crate::model::{Open, quote};
 use crate::project::{EXTENSION, FORMAT, ProjectFile};
 use chrono::NaiveDate;
@@ -15,7 +16,8 @@ fn slug(title: &str) -> String {
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect();
-    s.trim_matches('-').to_string()
+    // Keep the file name well under the 255-byte limit.
+    s.trim_matches('-').chars().take(60).collect::<String>().trim_matches('-').to_string()
 }
 
 /// Write a new file, failing if it already exists.
@@ -45,6 +47,16 @@ pub fn create_project(
     let name = slug(&title);
     if name.is_empty() {
         return Err("title is required".into());
+    }
+    if let Some(c) = std::iter::once(&currency).chain(&currencies).find(|c| !valid_currency(c)) {
+        return Err(format!("invalid currency {c}"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for o in accounts.iter().chain(&categories) {
+        validate_open(o)?;
+        if !seen.insert(&o.account) {
+            return Err(format!("{} is listed twice", o.account));
+        }
     }
     std::fs::create_dir_all(root).map_err(|e| format!("{folder}: {e}"))?;
     if std::fs::read_dir(root)

@@ -1,7 +1,8 @@
 //! Import flow: prepare (identify, extract, dedup) and commit (journals,
 //! includes, archived copies).
 
-use crate::model::{Balance, Posting, Txn};
+use crate::ledger::Ledger;
+use crate::model::{Amount, Balance, Open, Posting, Txn};
 use crate::{importers, ledger, project};
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
@@ -58,14 +59,35 @@ fn key(p: &Posting, date: NaiveDate) -> Option<Key> {
 }
 
 /// How many postings with each (account, date, amount) the ledger has.
+/// An elided leg counts with its inferred amount, so a transfer whose other
+/// side was picked in the review table dedups that side's statement.
 fn counts(txns: &[Txn]) -> HashMap<Key, usize> {
     let mut c = HashMap::new();
     for t in txns {
-        for k in t.postings.iter().filter_map(|p| key(p, t.date)) {
-            *c.entry(k).or_default() += 1;
+        for p in &t.postings {
+            if let Some(k) = key(p, t.date).or_else(|| key(&inferred(t, p)?, t.date)) {
+                *c.entry(k).or_default() += 1;
+            }
         }
     }
     c
+}
+
+/// The amount beancount infers for elided posting `p`, in the simple case:
+/// the only elided leg, every other leg in one currency without cost or price.
+fn inferred(t: &Txn, p: &Posting) -> Option<Posting> {
+    let others: Vec<&Amount> = t
+        .postings
+        .iter()
+        .filter(|o| !std::ptr::eq(*o, p))
+        .map(|o| o.amount.as_ref().filter(|_| o.cost.is_none() && o.price.is_none()))
+        .collect::<Option<_>>()?;
+    let currency = &others.first()?.currency;
+    if others.iter().any(|a| &a.currency != currency) {
+        return None;
+    }
+    let sum: Decimal = others.iter().map(|a| a.number).sum();
+    Some(Posting::new(&p.account, Some(Amount::new(-sum, currency))))
 }
 
 /// Multiset dedup on `postings[0]`: for each key, the first n rows (file
@@ -147,21 +169,55 @@ pub fn prepare_import(project: String, paths: Vec<String>) -> Result<Prepared, S
 pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committed, String> {
     let project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
-    let documents = ledger::load(&main).documents;
-    let notes = commit(&main, documents.as_deref(), &files).map_err(|e| e.to_string())?;
+    let ledger = ledger::load(&main);
+    let notes = commit(&main, &ledger, &files).map_err(|e| e.to_string())?;
     Ok(Committed {
         errors: ledger::load(&main).errors,
         notes,
     })
 }
 
-fn commit(
-    main: &Path,
-    documents: Option<&str>,
-    files: &[ImportFile],
-) -> std::io::Result<Vec<String>> {
-    let mut entries = vec![];
+fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result<Vec<String>> {
     let mut notes = vec![];
+    // Archive first: a failure here leaves the journals untouched, and a
+    // retry skips the copies already made.
+    let docs = ledger_dir(main).join(ledger.documents.as_deref().unwrap_or("documents"));
+    for f in files {
+        let dest = archive_path(&docs, f);
+        // Never overwrite: a re-dropped file is already archived.
+        if dest.exists() {
+            notes.push(format!("already archived, skipped: {}", dest.display()));
+            continue;
+        }
+        std::fs::create_dir_all(dest.parent().unwrap_or(&docs))?;
+        std::fs::copy(&f.path, &dest)?;
+        notes.push(format!("archived: {}", dest.display()));
+    }
+
+    // Open the accounts the importers post to that the ledger lacks (e.g. a
+    // newly bought security), dated by their first use.
+    let mut missing: BTreeMap<&str, Open> = BTreeMap::new();
+    for t in files.iter().flat_map(|f| &f.txns) {
+        for p in &t.postings {
+            if ledger.opens.iter().any(|o| o.account == p.account) {
+                continue;
+            }
+            let o = missing.entry(&p.account).or_insert_with(|| Open {
+                date: t.date,
+                account: p.account.clone(),
+                currencies: p.amount.iter().map(|a| a.currency.clone()).collect(),
+                meta: BTreeMap::new(),
+            });
+            o.date = o.date.min(t.date);
+        }
+    }
+    if !missing.is_empty() {
+        let text: String = missing.values().map(Open::to_beancount).collect();
+        ledger::append(&ledger_dir(main).join("accounts.beancount"), &text)?;
+        notes.extend(missing.keys().map(|a| format!("opened {a}")));
+    }
+
+    let mut entries = vec![];
     for f in files {
         for t in &f.txns {
             let mut t = t.clone();
@@ -180,19 +236,6 @@ fn commit(
         ));
     }
     write_journals(main, entries)?;
-
-    let docs = ledger_dir(main).join(documents.unwrap_or("documents"));
-    for f in files {
-        let dest = archive_path(&docs, f);
-        // Never overwrite: a re-dropped file is already archived.
-        if dest.exists() {
-            notes.push(format!("already archived, skipped: {}", dest.display()));
-            continue;
-        }
-        std::fs::create_dir_all(dest.parent().unwrap_or(&docs))?;
-        std::fs::copy(&f.path, &dest)?;
-        notes.push(format!("archived: {}", dest.display()));
-    }
     Ok(notes)
 }
 
@@ -202,7 +245,8 @@ fn ledger_dir(main: &Path) -> &Path {
 
 /// Append entries to `journals/YYYY/YYYY-MM.beancount` (next to the main
 /// ledger), sorted by date, one append per month. A new month file gets its
-/// `include` appended to the main ledger.
+/// `include` appended to the main ledger unless it already has it (checked
+/// on the text, so a month file whose include failed gets it next time).
 fn write_journals(main: &Path, mut entries: Vec<(NaiveDate, String)>) -> std::io::Result<()> {
     entries.sort_by_key(|e| e.0);
     let mut months: BTreeMap<String, String> = BTreeMap::new();
@@ -220,11 +264,10 @@ fn write_journals(main: &Path, mut entries: Vec<(NaiveDate, String)>) -> std::io
         body.push_str(&text);
     }
     for (rel, body) in months {
-        let path = ledger_dir(main).join(&rel);
-        let is_new = !path.exists();
-        ledger::append(&path, &body)?;
-        if is_new {
-            ledger::append(main, &format!("include \"{rel}\"\n"))?;
+        ledger::append(&ledger_dir(main).join(&rel), &body)?;
+        let include = format!("include \"{rel}\"");
+        if !std::fs::read_to_string(main)?.lines().any(|l| l.trim() == include) {
+            ledger::append(main, &format!("{include}\n"))?;
         }
     }
     Ok(())
@@ -243,7 +286,6 @@ fn archive_path(docs: &Path, f: &ImportFile) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Amount;
 
     fn d(m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, m, day).unwrap()
@@ -326,7 +368,16 @@ mod tests {
             .postings
             .push(Posting::new("Income:Salary", None));
         let f = file(&src, vec![categorized, txn(d(1, 5), -500, 2)]);
-        commit(&main, None, &[f.clone()]).unwrap();
+        let opened = |accounts: &[&str]| Ledger {
+            opens: accounts
+                .iter()
+                .map(|a| Open { date: d(1, 1), account: a.to_string(), currencies: vec![], meta: BTreeMap::new() })
+                .collect(),
+            ..Ledger::default()
+        };
+        let known = opened(&["Assets:Bank", "Income:Salary"]);
+        commit(&main, &known, &[f.clone()]).unwrap();
+        assert!(!dir.path().join("accounts.beancount").exists());
 
         let jan =
             std::fs::read_to_string(dir.path().join("journals/2026/2026-01.beancount")).unwrap();
@@ -348,15 +399,16 @@ mod tests {
 
         // Second commit: appends to existing month files, no new include, no overwrite.
         std::fs::write(&archived, "kept").unwrap();
-        let notes = commit(
-            &main,
-            Some("documents"),
-            &[file(&src, vec![txn(d(1, 6), 1, 0)])],
-        )
-        .unwrap();
+        let mut to_new = txn(d(1, 7), 2, 0);
+        to_new.postings.push(Posting::new("Assets:Broker:ABCD", None));
+        let notes = commit(&main, &known, &[file(&src, vec![txn(d(1, 6), 1, 0), to_new])]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("accounts.beancount")).unwrap(),
+            "2026-01-07 open Assets:Broker:ABCD\n"
+        );
         let jan =
             std::fs::read_to_string(dir.path().join("journals/2026/2026-01.beancount")).unwrap();
-        assert!(jan.ends_with("Expenses:Uncategorized\n\n2026-01-06 ! \"row 1\"\n  Assets:Bank  1 CAD\n  Expenses:Uncategorized\n"));
+        assert!(jan.contains("Expenses:Uncategorized\n\n2026-01-06 ! \"row 1\"\n  Assets:Bank  1 CAD\n  Expenses:Uncategorized\n"));
         let ledger = std::fs::read_to_string(&main).unwrap();
         assert_eq!(
             ledger
@@ -373,6 +425,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&archived).unwrap(), "kept");
         assert!(notes.iter().any(|n| n.starts_with("already archived")));
     }
+    #[test]
+    fn import_counts_infer_elided_leg() {
+        // A top-up whose funding side was picked in review: Chequing is elided.
+        let mut t = txn(d(3, 1), 20000, 2);
+        t.postings.push(Posting::new("Expenses:Fees", Some(Amount::new(Decimal::new(105, 2), "CAD"))));
+        t.postings.push(Posting::new("Assets:Chequing", None));
+        let c = counts(&[t]);
+        assert_eq!(c.get(&("Assets:Chequing".into(), d(3, 1), Decimal::new(-201050, 3).normalize(), "CAD".into())), Some(&1));
+    }
+
     #[test]
     fn import_dedup_chequing_fixtures() {
         let open = crate::model::Open {

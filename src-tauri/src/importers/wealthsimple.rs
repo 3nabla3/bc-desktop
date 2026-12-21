@@ -140,7 +140,7 @@ pub fn extract(
                     .as_deref()
                     .ok_or_else(|| err(&"trade without a symbol"))?;
                 let mut security = Posting::new(
-                    &format!("{parent}:{symbol}"),
+                    &format!("{parent}:{}", symbol.replace('.', "-")),
                     Some(Amount::new(if bought { shares } else { -shares }, symbol)),
                 );
                 security.price = Some(Amount::new(price, currency));
