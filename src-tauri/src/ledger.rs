@@ -1,5 +1,5 @@
 //! Minimal beancount reader: options, includes, open + metadata,
-//! transactions' date/postings, balance. And the append-only writer.
+//! transactions' date/postings, balance. Writers: append, and block splicing.
 
 use crate::model::{Amount, Balance, Cost, Open, Posting, Txn};
 use chrono::NaiveDate;
@@ -7,8 +7,12 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+
+/// Ends the error raised for an `open` outside `accounts.beancount`; writes are refused while one exists.
+pub const MISPLACED_OPEN: &str = "every open must be in accounts.beancount";
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Ledger {
@@ -23,6 +27,9 @@ pub struct Ledger {
     pub balances: Vec<Balance>,
     /// Parse errors, "file:line: message".
     pub errors: Vec<String>,
+    /// File of each `open`, canonical, parallel to `opens`.
+    #[serde(skip)]
+    pub open_files: Vec<PathBuf>,
 }
 
 /// Parse `main` and every file it includes (recursively, globs not needed).
@@ -34,7 +41,49 @@ pub fn load(main: &Path) -> Ledger {
     if let Err(e) = load_file(main, &mut ledger, &mut seen) {
         ledger.errors.push(format!("{}: {e}", main.display()));
     }
+    let dir = main.parent().unwrap_or(Path::new("."));
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    // shortcut: a symlinked accounts.beancount canonicalizes elsewhere and is reported as misplaced; compare file identity if someone symlinks it.
+    let accounts = dir.join("accounts.beancount");
+    for (o, f) in ledger.opens.iter().zip(&ledger.open_files) {
+        if *f != accounts {
+            let f = f.strip_prefix(&dir).unwrap_or(f).display();
+            let a = &o.account;
+            ledger
+                .errors
+                .push(format!("{a} is opened in {f}; {MISPLACED_OPEN}"));
+        }
+    }
     ledger
+}
+
+/// Line-aligned byte ranges of `text`: a line that isn't indented starts a
+/// block, the indented lines below it belong to it. They cover all of `text`.
+pub fn blocks(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = vec![];
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let end = at + line.len();
+        match out.last_mut() {
+            Some(b) if line.starts_with([' ', '\t']) => b.end = end,
+            _ => out.push(at..end),
+        }
+        at = end;
+    }
+    out
+}
+
+/// Replace `path` with `text` via a temp file and a rename, so a crash never
+/// leaves it half-written.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("beancount.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    if let Ok(m) = std::fs::metadata(path) {
+        f.set_permissions(m.permissions())?;
+    }
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
 }
 
 /// What indented lines attach to.
@@ -47,12 +96,17 @@ enum Cur {
 fn load_file(path: &Path, l: &mut Ledger, seen: &mut HashSet<PathBuf>) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     // Cycle guard: a file already read is skipped.
-    if !seen.insert(path.canonicalize().unwrap_or_else(|_| path.to_path_buf())) {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !seen.insert(canonical.clone()) {
         return Ok(());
     }
     let mut cur = Cur::None;
     for (i, raw) in text.lines().enumerate() {
         let line = strip_comment(raw);
+        // A blank line ends a directive, as in `blocks`.
+        if raw.is_empty() {
+            cur = Cur::None;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -60,7 +114,7 @@ fn load_file(path: &Path, l: &mut Ledger, seen: &mut HashSet<PathBuf>) -> Result
             indented(line.trim(), &cur, l)
         } else {
             cur = Cur::None;
-            top_level(line, path, &mut cur, l, seen)
+            top_level(line, path, &canonical, &mut cur, l, seen)
         };
         if let Err(e) = res {
             l.errors.push(format!("{}:{}: {e}", path.display(), i + 1));
@@ -72,6 +126,7 @@ fn load_file(path: &Path, l: &mut Ledger, seen: &mut HashSet<PathBuf>) -> Result
 fn top_level(
     line: &str,
     path: &Path,
+    canonical: &Path,
     cur: &mut Cur,
     l: &mut Ledger,
     seen: &mut HashSet<PathBuf>,
@@ -108,20 +163,21 @@ fn top_level(
             match word(1) {
                 Some("open") => {
                     let account = word(2).ok_or("open needs an account")?.to_string();
-                    let currencies = word(3)
-                        .map(|c| {
-                            c.split(',')
-                                .filter(|c| !c.is_empty())
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    // `CAD,USD` or `CAD, USD`: every word up to the booking string.
+                    let currencies = (3..)
+                        .map_while(word)
+                        .collect::<String>()
+                        .split(',')
+                        .filter(|c| !c.is_empty())
+                        .map(String::from)
+                        .collect();
                     l.opens.push(Open {
                         date,
                         account,
                         currencies,
                         meta: BTreeMap::new(),
                     });
+                    l.open_files.push(canonical.to_path_buf());
                     *cur = Cur::Open;
                 }
                 Some("balance") => {
@@ -188,7 +244,7 @@ fn indented(line: &str, cur: &Cur, l: &mut Ledger) -> Result<(), String> {
 }
 
 /// `key: value` metadata line; quoted values are unquoted, others kept raw.
-fn split_meta(line: &str) -> Option<(String, String)> {
+pub fn split_meta(line: &str) -> Option<(String, String)> {
     let (k, v) = line.split_once(':')?;
     if !is_meta_key(k) {
         return None;
@@ -277,7 +333,7 @@ fn parse_amount(s: &str) -> Result<Amount, String> {
 }
 
 /// The line up to a `;` that is outside quotes.
-fn strip_comment(line: &str) -> &str {
+pub fn strip_comment(line: &str) -> &str {
     let mut quoted = false;
     let mut esc = false;
     for (i, c) in line.char_indices() {
@@ -475,6 +531,57 @@ include "missing.beancount"
             "{}",
             l.errors[2]
         );
+    }
+
+    #[test]
+    fn blocks_round_trip() {
+        let text = "; c\r\noption \"title\" \"T\"\r\n\r\n2026-01-01 open A:B  CAD ; x\r\n  k: \"v\"\r\n  ; indented comment\r\n2026-01-01 custom \"x\"\r\n\t2026-01-02 close A:B";
+        let b = blocks(text);
+        let spans: Vec<&str> = b.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(spans.concat(), text);
+        assert_eq!(spans.len(), 5, "{spans:?}");
+        assert!(spans[3].starts_with("2026-01-01 open") && spans[3].ends_with("comment\r\n"));
+        assert!(blocks("").is_empty());
+    }
+
+    #[test]
+    fn open_outside_accounts_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("ledger.beancount");
+        std::fs::write(
+            &main,
+            "include \"accounts.beancount\"\ninclude \"j/x.beancount\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("accounts.beancount"),
+            "2026-01-01 open Assets:A\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("j")).unwrap();
+        std::fs::write(
+            dir.path().join("j/x.beancount"),
+            "2026-01-01 open Assets:B\n",
+        )
+        .unwrap();
+        let l = load(&main);
+        assert_eq!(
+            l.errors,
+            [format!(
+                "Assets:B is opened in {}; {MISPLACED_OPEN}",
+                Path::new("j/x.beancount").display()
+            )]
+        );
+    }
+
+    #[test]
+    fn write_atomic_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.beancount");
+        std::fs::write(&f, "old").unwrap();
+        write_atomic(&f, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

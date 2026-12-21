@@ -96,11 +96,17 @@ fn write_meta(out: &mut String, meta: &BTreeMap<String, String>, indent: &str) {
 }
 
 impl Open {
-    pub fn to_beancount(&self) -> String {
+    /// The first line, without its newline.
+    pub fn header(&self) -> String {
         let mut out = format!("{} open {}", self.date, self.account);
         if !self.currencies.is_empty() {
             let _ = write!(out, "  {}", self.currencies.join(","));
         }
+        out
+    }
+
+    pub fn to_beancount(&self) -> String {
+        let mut out = self.header();
         out.push('\n');
         write_meta(&mut out, &self.meta, "  ");
         out

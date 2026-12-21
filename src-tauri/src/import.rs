@@ -75,7 +75,7 @@ fn counts(txns: &[Txn]) -> HashMap<Key, usize> {
 
 /// The amount beancount infers for elided posting `p`, in the simple case:
 /// the only elided leg, every other leg in one currency without cost or price.
-fn inferred(t: &Txn, p: &Posting) -> Option<Posting> {
+pub(crate) fn inferred(t: &Txn, p: &Posting) -> Option<Posting> {
     let others: Vec<&Amount> = t
         .postings
         .iter()
@@ -217,6 +217,7 @@ pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committe
     let project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
     let ledger = ledger::load(&main);
+    crate::accounts::writable(&ledger)?;
     let notes = commit(&main, &ledger, &files).map_err(|e| e.to_string())?;
     Ok(Committed {
         errors: ledger::load(&main).errors,

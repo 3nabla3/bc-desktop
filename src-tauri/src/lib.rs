@@ -44,6 +44,7 @@ pub fn run() {
             import::commit_import,
             accounts::load_ledger,
             accounts::add_account,
+            accounts::update_account,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
