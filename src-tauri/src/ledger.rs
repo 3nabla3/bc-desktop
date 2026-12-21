@@ -1,10 +1,14 @@
 //! Minimal beancount reader: options, includes, open + metadata,
 //! transactions' date/postings, balance. And the append-only writer.
 
-use crate::model::{Balance, Open, Txn};
+use crate::model::{Amount, Balance, Open, Posting, Txn};
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Ledger {
@@ -22,8 +26,304 @@ pub struct Ledger {
 }
 
 /// Parse `main` and every file it includes (recursively, globs not needed).
-pub fn load(_main: &Path) -> Ledger {
-    Ledger::default()
+// No crate: beancount-parser stops a whole file at its first syntax error;
+// this one reports the bad line and goes on. Unknown directives are skipped.
+pub fn load(main: &Path) -> Ledger {
+    let mut ledger = Ledger::default();
+    let mut seen = HashSet::new();
+    if let Err(e) = load_file(main, &mut ledger, &mut seen) {
+        ledger.errors.push(format!("{}: {e}", main.display()));
+    }
+    ledger
+}
+
+/// What indented lines attach to.
+enum Cur {
+    None,
+    Open,
+    Txn,
+}
+
+fn load_file(path: &Path, l: &mut Ledger, seen: &mut HashSet<PathBuf>) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    // Cycle guard: a file already read is skipped.
+    if !seen.insert(path.canonicalize().unwrap_or_else(|_| path.to_path_buf())) {
+        return Ok(());
+    }
+    let mut cur = Cur::None;
+    for (i, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let res = if raw.starts_with([' ', '\t']) {
+            indented(line.trim(), &cur, l)
+        } else {
+            cur = Cur::None;
+            top_level(line, path, &mut cur, l, seen)
+        };
+        if let Err(e) = res {
+            l.errors.push(format!("{}:{}: {e}", path.display(), i + 1));
+        }
+    }
+    Ok(())
+}
+
+fn top_level(
+    line: &str,
+    path: &Path,
+    cur: &mut Cur,
+    l: &mut Ledger,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
+    let toks = tokens(line)?;
+    let word = |i: usize| match toks.get(i) {
+        Some(Tok::Word(w)) => Some(w.as_str()),
+        _ => None,
+    };
+    let strs: Vec<&str> = toks
+        .iter()
+        .filter_map(|t| match t {
+            Tok::Str(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    match word(0) {
+        Some("option") => match strs[..] {
+            ["title", v] => l.title = Some(v.into()),
+            ["operating_currency", v] => l.operating_currencies.push(v.into()),
+            ["documents", v] => l.documents = Some(v.into()),
+            _ => {}
+        },
+        Some("include") => {
+            let [inc] = strs[..] else {
+                return Err("include needs one quoted path".into());
+            };
+            let inc = path.parent().unwrap_or(Path::new(".")).join(inc);
+            load_file(&inc, l, seen).map_err(|e| format!("include {}: {e}", inc.display()))?;
+        }
+        Some(w) if w.starts_with(|c: char| c.is_ascii_digit()) => {
+            let date =
+                NaiveDate::parse_from_str(w, "%Y-%m-%d").map_err(|_| format!("bad date {w}"))?;
+            match word(1) {
+                Some("open") => {
+                    let account = word(2).ok_or("open needs an account")?.to_string();
+                    let currencies = word(3)
+                        .map(|c| {
+                            c.split(',')
+                                .filter(|c| !c.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    l.opens.push(Open {
+                        date,
+                        account,
+                        currencies,
+                        meta: BTreeMap::new(),
+                    });
+                    *cur = Cur::Open;
+                }
+                Some("balance") => {
+                    let account = word(2).ok_or("balance needs an account")?.to_string();
+                    let amount = parse_amount(&format!(
+                        "{} {}",
+                        word(3).unwrap_or(""),
+                        word(4).unwrap_or("")
+                    ))?;
+                    l.balances.push(Balance {
+                        date,
+                        account,
+                        amount,
+                    });
+                }
+                Some(f @ ("*" | "!" | "txn")) => {
+                    let (payee, narration) = match strs[..] {
+                        [] => (None, ""),
+                        [n] => (None, n),
+                        [p, n, ..] => (Some(p.to_string()), n),
+                    };
+                    l.txns.push(Txn {
+                        date,
+                        flag: if f == "!" { '!' } else { '*' },
+                        payee,
+                        narration: narration.into(),
+                        meta: BTreeMap::new(),
+                        postings: vec![],
+                    });
+                    *cur = Cur::Txn;
+                }
+                // close, commodity, price, note, document, custom, other flags...
+                _ => {}
+            }
+        }
+        // plugin, pushtag, org-mode headings, other options...
+        _ => {}
+    }
+    Ok(())
+}
+
+fn indented(line: &str, cur: &Cur, l: &mut Ledger) -> Result<(), String> {
+    let meta = split_meta(line);
+    match cur {
+        Cur::None => {}
+        Cur::Open => {
+            if let Some((k, v)) = meta {
+                l.opens.last_mut().unwrap().meta.insert(k, v);
+            }
+        }
+        Cur::Txn => {
+            let txn = l.txns.last_mut().unwrap();
+            match meta {
+                // Metadata after a posting belongs to the posting: not kept.
+                Some((k, v)) if txn.postings.is_empty() => {
+                    txn.meta.insert(k, v);
+                }
+                Some(_) => {}
+                None => txn.postings.push(parse_posting(line)?),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `key: value` metadata line; quoted values are unquoted, others kept raw.
+fn split_meta(line: &str) -> Option<(String, String)> {
+    let (k, v) = line.split_once(':')?;
+    if !is_meta_key(k) {
+        return None;
+    }
+    let v = v.trim();
+    let v = match tokens(v).ok().as_deref() {
+        Some([Tok::Str(s)]) => s.clone(),
+        _ => v.to_string(),
+    };
+    Some((k.to_string(), v))
+}
+
+pub fn is_meta_key(k: &str) -> bool {
+    k.starts_with(|c: char| c.is_ascii_lowercase())
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `[flag] Account [amount] [{cost}] [@ price | @@ total]`.
+fn parse_posting(line: &str) -> Result<Posting, String> {
+    let line = line.strip_prefix(['!', '*']).unwrap_or(line).trim_start();
+    let (account, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let opt = |s: &str| {
+        let s = s.trim();
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            parse_amount(s).map(Some)
+        }
+    };
+    let (rest, price) = match rest.split_once('@') {
+        Some((r, p)) => (r, Some(p)),
+        None => (rest, None),
+    };
+    let (amount, cost) = match rest.split_once('{') {
+        Some((a, c)) => {
+            let c = c.trim_end().strip_suffix('}').ok_or("unclosed {")?;
+            // Only the per-unit cost; a lot date/label after ',' is dropped.
+            (a, opt(c.split(',').next().unwrap_or(""))?)
+        }
+        None => (rest, None),
+    };
+    let amount = opt(amount)?;
+    let price = match price {
+        Some(p) => match p.strip_prefix('@') {
+            Some(total) => {
+                let total = parse_amount(total.trim())?;
+                let units = amount.as_ref().ok_or("@@ needs an amount")?.number.abs();
+                if units.is_zero() {
+                    return Err("@@ on a zero amount".into());
+                }
+                Some(Amount {
+                    number: total.number / units,
+                    currency: total.currency,
+                })
+            }
+            None => opt(p)?,
+        },
+        None => None,
+    };
+    Ok(Posting {
+        account: account.to_string(),
+        amount,
+        cost,
+        price,
+    })
+}
+
+/// `number CURRENCY`, thousands separators allowed.
+fn parse_amount(s: &str) -> Result<Amount, String> {
+    let bad = || format!("bad amount '{s}'");
+    let mut it = s.split_whitespace();
+    let (Some(n), Some(c), None) = (it.next(), it.next(), it.next()) else {
+        return Err(bad());
+    };
+    let number = Decimal::from_str(&n.replace(',', "")).map_err(|_| bad())?;
+    Ok(Amount {
+        number,
+        currency: c.to_string(),
+    })
+}
+
+/// The line up to a `;` that is outside quotes.
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut esc = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            _ if esc => esc = false,
+            '\\' if quoted => esc = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+enum Tok {
+    Word(String),
+    Str(String),
+}
+
+/// Whitespace-separated words and `"quoted strings"` (with `\` escapes).
+fn tokens(line: &str) -> Result<Vec<Tok>, String> {
+    let mut out = vec![];
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' {
+            chars.next();
+            let mut s = String::new();
+            loop {
+                match chars.next() {
+                    None => return Err("unclosed string".into()),
+                    Some('"') => break,
+                    Some('\\') => s.extend(chars.next()),
+                    Some(c) => s.push(c),
+                }
+            }
+            out.push(Tok::Str(s));
+        } else {
+            let mut w = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || c == '"' {
+                    break;
+                }
+                w.push(c);
+                chars.next();
+            }
+            out.push(Tok::Word(w));
+        }
+    }
+    Ok(out)
 }
 
 /// Append `text` to `path` (created if missing), after a blank line when the
@@ -33,7 +333,10 @@ pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let existing = std::fs::read(path).unwrap_or_default();
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     if !existing.is_empty() {
         if !existing.ends_with(b"\n") {
             f.write_all(b"\n")?;
@@ -41,4 +344,131 @@ pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
         f.write_all(b"\n")?;
     }
     f.write_all(text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> Decimal {
+        Decimal::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn parses_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("ledger.beancount");
+        std::fs::write(
+            &main,
+            r#"; comment
+option "title" "My \"Ledger\""
+option "operating_currency" "CAD"
+option "documents" "documents"
+plugin "beancount.plugins.auto"
+include "accounts.beancount"
+include "journals/2026/2026-01.beancount"
+include "missing.beancount"
+2026-01-01 commodity CAD
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("accounts.beancount"),
+            r#"include "ledger.beancount"
+2026-01-01 open Assets:Bank:Chequing  CAD,USD ; trailing
+  importer: "scotia-chequing"
+  account-last4: "1234"
+  limit: 100 CAD
+2026-01-01 open Expenses:Food
+"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("journals/2026")).unwrap();
+        std::fs::write(
+            dir.path().join("journals/2026/2026-01.beancount"),
+            r#"2026-01-02 * "Shop" "Groceries; food" #tag
+  source: "csv"
+  Expenses:Food  1,234.50 CAD
+    posting-meta: "x"
+  Assets:Bank:Chequing
+
+2026-01-03 ! "Buy"
+  Assets:Broker:VFV  2 VFV {100.50 CAD, 2026-01-03} @ 101 CAD
+  Assets:Broker:XEQT  4 XEQT @@ 100 CAD
+  Assets:Broker:Cash
+
+2026-01-31 balance Assets:Bank:Chequing  -1234.50 CAD
+2026-02-01 * "Bad"
+  Assets:Cash  abc CAD
+2026-13-01 open Assets:Nope
+"#,
+        )
+        .unwrap();
+
+        let l = load(&main);
+        assert_eq!(l.title.as_deref(), Some("My \"Ledger\""));
+        assert_eq!(l.operating_currencies, ["CAD"]);
+        assert_eq!(l.documents.as_deref(), Some("documents"));
+
+        assert_eq!(l.opens.len(), 2);
+        let o = &l.opens[0];
+        assert_eq!(o.account, "Assets:Bank:Chequing");
+        assert_eq!(o.currencies, ["CAD", "USD"]);
+        assert_eq!(o.meta["importer"], "scotia-chequing");
+        assert_eq!(o.meta["account-last4"], "1234");
+        assert_eq!(o.meta["limit"], "100 CAD");
+        assert!(l.opens[1].currencies.is_empty());
+
+        assert_eq!(l.txns.len(), 3);
+        let t = &l.txns[0];
+        assert_eq!(
+            (t.flag, t.payee.as_deref(), t.narration.as_str()),
+            ('*', Some("Shop"), "Groceries; food")
+        );
+        assert_eq!(t.meta, BTreeMap::from([("source".into(), "csv".into())]));
+        assert_eq!(t.postings[0].amount, Some(Amount::new(d("1234.50"), "CAD")));
+        assert_eq!(t.postings[1], Posting::new("Assets:Bank:Chequing", None));
+
+        let t = &l.txns[1];
+        assert_eq!(
+            (t.flag, t.payee.as_deref(), t.narration.as_str()),
+            ('!', None, "Buy")
+        );
+        let p = &t.postings[0];
+        assert_eq!(p.amount, Some(Amount::new(d("2"), "VFV")));
+        assert_eq!(p.cost, Some(Amount::new(d("100.50"), "CAD")));
+        assert_eq!(p.price, Some(Amount::new(d("101"), "CAD")));
+        assert_eq!(t.postings[1].price, Some(Amount::new(d("25"), "CAD")));
+        assert_eq!(t.postings[2].amount, None);
+
+        assert_eq!(l.txns[2].postings, []);
+        assert_eq!(
+            l.balances,
+            [Balance {
+                date: NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+                account: "Assets:Bank:Chequing".into(),
+                amount: Amount::new(d("-1234.50"), "CAD"),
+            }]
+        );
+
+        let j = dir
+            .path()
+            .join("journals/2026/2026-01.beancount")
+            .display()
+            .to_string();
+        assert_eq!(l.errors.len(), 3, "{:?}", l.errors);
+        assert_eq!(l.errors[0], format!("{j}:14: bad amount 'abc CAD'"));
+        assert_eq!(l.errors[1], format!("{j}:15: bad date 2026-13-01"));
+        assert!(
+            l.errors[2].starts_with(&format!("{}:8: include ", main.display())),
+            "{}",
+            l.errors[2]
+        );
+    }
+
+    #[test]
+    fn missing_main_file() {
+        let l = load(Path::new("/nonexistent/ledger.beancount"));
+        assert_eq!(l.errors.len(), 1);
+    }
 }
