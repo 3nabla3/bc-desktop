@@ -38,7 +38,7 @@
   "plugins": {
     "updater": {
       "requireSignedVersion": true,
-      "pubkey": "REPLACE_WITH_CONTENTS_OF_bc-desktop.key.pub",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4QkZCMUNDNTk5MzlBQ0YKUldUUG1wTlp6TEcvR0JUbUJCZHcvdlVhNXFVQWhKOStHSTBpQ3hvM1FURlkrdWdnWWdwN3FuNHoK",
       "endpoints": [
         "https://github.com/3nabla3/bc-desktop/releases/latest/download/latest.json"
       ]
