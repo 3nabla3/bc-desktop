@@ -33,3 +33,22 @@ export type Ledger = {
   balances: Balance[];
   errors: string[];
 };
+
+// Mirrors src-tauri/src/import.rs.
+export type ImportFile = {
+  path: string;
+  account: string;
+  importer: string;
+  txns: Txn[];
+  duplicates: number;
+  needs_account: boolean[];
+  balances: Balance[];
+  latest: string;
+};
+export type Prepared = {
+  files: ImportFile[];
+  unrecognized: string[];
+  errors: string[];
+  accounts: string[];
+};
+export type Committed = { ledger: Ledger; notes: string[] };

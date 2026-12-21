@@ -6,7 +6,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import StartScreen from "./StartScreen";
 import Wizard from "./Wizard";
 import ProjectView from "./ProjectView";
-import "./App.css";
+import Container from "react-bootstrap/Container";
 
 // Which screen is shown. `project` is the path of the open .bc-desktop file.
 export type Screen =
@@ -64,7 +64,7 @@ function App() {
   }, []);
 
   return (
-    <main className="container">
+    <Container as="main" className="py-4">
       {screen.kind === "start" && (
         <StartScreen
           message={screen.message}
@@ -81,8 +81,10 @@ function App() {
       {screen.kind === "project" && (
         <ProjectView project={screen.project} onClose={closeProject} />
       )}
-      <span className="app-version">v{version}</span>
-    </main>
+      <small className="position-fixed bottom-0 start-0 m-2 text-body-secondary">
+        v{version}
+      </small>
+    </Container>
   );
 }
 

@@ -2,33 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { Amount, Balance, Txn } from "./types";
+import Alert from "react-bootstrap/Alert";
+import Button from "react-bootstrap/Button";
+import Card from "react-bootstrap/Card";
+import ListGroup from "react-bootstrap/ListGroup";
+import Stack from "react-bootstrap/Stack";
+import type { Amount, Committed, Prepared } from "./types";
 
-type ImportFile = {
-  path: string;
-  account: string;
-  importer: string;
-  txns: Txn[];
-  duplicates: number;
-  needs_account: boolean[];
-  balances: Balance[];
-  latest: string;
-};
-type Prepared = {
-  files: ImportFile[];
-  unrecognized: string[];
-  errors: string[];
-  accounts: string[];
-};
-type Committed = { errors: string[]; notes: string[] };
+export const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
+export const fileName = (p: string) => p.split(/[\\/]/).pop();
 
-const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
-
-export default function ImportView(props: { project: string }) {
+/** The drop card and its summary. Opens the categorize page, or writes right away if no row needs a category. */
+export default function ImportView(props: {
+  project: string;
+  onImport: (prepared: Prepared) => void;
+  onCommitted: (c: Committed) => void;
+}) {
   const [prepared, setPrepared] = useState<Prepared | null>(null);
-  // Chosen counter-account per unbalanced row, keyed "path:row".
-  const [choices, setChoices] = useState<Record<string, string>>({});
-  const [result, setResult] = useState<Committed | null>(null);
   const [error, setError] = useState("");
   // Files and folders given so far; a ref so the drop listener sees the latest.
   const given = useRef<string[]>([]);
@@ -39,7 +29,6 @@ export default function ImportView(props: { project: string }) {
     if (!fresh.length) return;
     given.current = [...given.current, ...fresh];
     setError("");
-    setResult(null);
     invoke<Prepared>("prepare_import", {
       project: props.project,
       paths: given.current,
@@ -54,7 +43,6 @@ export default function ImportView(props: { project: string }) {
   function clear() {
     given.current = [];
     setPrepared(null);
-    setChoices({});
   }
 
   useEffect(() => {
@@ -71,30 +59,17 @@ export default function ImportView(props: { project: string }) {
     if (files) add(files);
   }
 
-  async function commit() {
+  async function start() {
     if (!prepared) return;
+    if (prepared.files.some((f) => f.needs_account.some(Boolean)))
+      return props.onImport(prepared);
     // Clear first: a second click (or a failed retry) must never append twice.
     clear();
-    const files = prepared.files.map((f) => ({
-      ...f,
-      txns: f.txns.map((t, ti) => {
-        const acc = choices[`${f.path}:${ti}`];
-        return f.needs_account[ti] && acc
-          ? {
-              ...t,
-              postings: [
-                ...t.postings,
-                { account: acc, amount: null, cost: null, price: null },
-              ],
-            }
-          : t;
-      }),
-    }));
     try {
-      setResult(
+      props.onCommitted(
         await invoke<Committed>("commit_import", {
           project: props.project,
-          files,
+          files: prepared.files,
         }),
       );
     } catch (err) {
@@ -103,121 +78,53 @@ export default function ImportView(props: { project: string }) {
   }
 
   return (
-    <div>
-      <h2>Import</h2>
-      <p>
-        Drop CSV files or folders onto the window, or{" "}
-        <button onClick={pick}>Select files</button>
-        {prepared && <button onClick={clear}>Clear</button>}
-      </p>
-      {error && <p role="alert">{error}</p>}
-      {result && (
-        <div>
-          <h3>Committed</h3>
-          <ul>
-            {result.notes.map((n) => (
-              <li key={n}>{n}</li>
-            ))}
-          </ul>
-          {result.errors.length > 0 && (
-            <>
-              <h4>Ledger errors</h4>
-              <ul>
-                {result.errors.map((e) => (
-                  <li key={e}>{e}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
-      {prepared && (
-        <div>
-          {prepared.unrecognized.length > 0 && (
-            <>
-              <h3>Unrecognized (skipped)</h3>
-              <ul>
-                {prepared.unrecognized.map((p) => (
-                  <li key={p}>{p}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          {prepared.errors.length > 0 && (
-            <>
-              <h3>Errors</h3>
-              <ul>
-                {prepared.errors.map((e) => (
-                  <li key={e}>{e}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          {prepared.files.map((f) => (
-            <div key={f.path}>
-              <h3>
-                {f.path} → {f.account} ({f.importer})
-              </h3>
-              <p>
-                {f.txns.length} new, {f.duplicates} duplicates hidden
-                {f.balances
-                  .map((b) => `; balance ${b.date} ${fmt(b.amount)}`)
-                  .join("")}
-              </p>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Payee / narration</th>
-                    <th>Amount</th>
-                    <th>Account</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {f.txns.map((t, ti) => (
-                    <tr key={ti}>
-                      <td>{t.date}</td>
-                      <td>
-                        {[t.payee, t.narration].filter(Boolean).join(" / ")}
-                      </td>
-                      <td>{fmt(t.postings[0]?.amount ?? null)}</td>
-                      <td>
-                        {f.needs_account[ti] ? (
-                          <select
-                            aria-label="Account"
-                            value={choices[`${f.path}:${ti}`] ?? ""}
-                            onChange={(e) =>
-                              setChoices({
-                                ...choices,
-                                [`${f.path}:${ti}`]: e.target.value,
-                              })
-                            }
-                          >
-                            <option value="">(uncategorized)</option>
-                            {prepared.accounts
-                              .filter((a) => a !== f.account)
-                              .map((a) => (
-                                <option key={a}>{a}</option>
-                              ))}
-                          </select>
-                        ) : (
-                          t.postings
-                            .slice(1)
-                            .map((p) => `${p.account} ${fmt(p.amount)}`.trim())
-                            .join(", ")
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
-          {prepared.files.length > 0 && (
-            <button onClick={commit}>Commit</button>
-          )}
-        </div>
-      )}
-    </div>
+    <Card>
+      <Card.Header>Import</Card.Header>
+      <Card.Body>
+        <Card.Text>
+          Drop CSV files or folders onto the window, or{" "}
+          <Button size="sm" variant="outline-primary" onClick={pick}>
+            Select files
+          </Button>
+        </Card.Text>
+        {error && <Alert variant="danger">{error}</Alert>}
+        {prepared && (
+          <>
+            <ListGroup className="mb-3">
+              {prepared.files.map((f) => (
+                <ListGroup.Item key={f.path} title={f.path}>
+                  {fileName(f.path)} → {f.account} ({f.importer}),{" "}
+                  {f.txns.length} new, {f.duplicates} duplicates
+                  {f.balances
+                    .map((b) => `, balance ${b.date} ${fmt(b.amount)}`)
+                    .join("")}
+                </ListGroup.Item>
+              ))}
+              {prepared.unrecognized.map((p) => (
+                <ListGroup.Item key={p} variant="warning" title={p}>
+                  {fileName(p)}: unrecognized, skipped
+                </ListGroup.Item>
+              ))}
+              {prepared.errors.map((e) => (
+                <ListGroup.Item key={e} variant="danger">
+                  {e}
+                </ListGroup.Item>
+              ))}
+            </ListGroup>
+            <Stack direction="horizontal" gap={2}>
+              <Button
+                onClick={start}
+                disabled={!prepared.files.some((f) => f.txns.length)}
+              >
+                Import
+              </Button>
+              <Button variant="secondary" onClick={clear}>
+                Clear
+              </Button>
+            </Stack>
+          </>
+        )}
+      </Card.Body>
+    </Card>
   );
 }
