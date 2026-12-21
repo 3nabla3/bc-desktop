@@ -114,3 +114,11 @@ button {
     background-color: #0f0f0f69;
   }
 }
+
+.app-version {
+  position: fixed;
+  bottom: 8px;
+  left: 12px;
+  font-size: 12px;
+  opacity: 0.6;
+}
