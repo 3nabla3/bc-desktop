@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ImportView from "./ImportView";
+import RootSelect from "./RootSelect";
 import type { Ledger, Open } from "./types";
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local time
@@ -9,6 +10,7 @@ export default function ProjectView(props: { project: string; onClose: () => voi
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [error, setError] = useState("");
   const [importers, setImporters] = useState<[string, string[]][]>([]);
+  const [root, setRoot] = useState("Assets");
   const [account, setAccount] = useState("");
   const [currency, setCurrency] = useState("");
   const [date, setDate] = useState(today());
@@ -32,7 +34,7 @@ export default function ProjectView(props: { project: string; onClose: () => voi
       meta.importer = importer;
       for (const f of importerFields) if (fields[f]?.trim()) meta[f] = fields[f].trim();
     }
-    const open: Open = { date, account: account.trim(), currencies: currency.trim() ? [currency.trim()] : [], meta };
+    const open: Open = { date, account: `${root}:${account.trim()}`, currencies: currency.trim() ? [currency.trim()] : [], meta };
     try {
       setLedger(await invoke<Ledger>("add_account", { project: props.project, open }));
       setAccount("");
@@ -82,7 +84,13 @@ export default function ProjectView(props: { project: string; onClose: () => voi
       <h2>Add account</h2>
       <form onSubmit={addAccount}>
         <label>
-          Name <input required placeholder="Assets:Bank:Chequing" value={account} onChange={(e) => setAccount(e.target.value)} />
+          Name{" "}
+          <RootSelect
+            roots={["Assets", "Liabilities", "Equity", "Income", "Expenses"]}
+            value={root}
+            onChange={setRoot}
+          />
+          <input required aria-label="Account name" placeholder="Bank:Chequing" value={account} onChange={(e) => setAccount(e.target.value)} />
         </label>
         <label>
           Currency <input placeholder="CAD" value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
