@@ -1,24 +1,16 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { Amount, Balance, Txn } from "./types";
 
-type Amount = { number: string; currency: string };
-type Posting = { account: string; amount: Amount | null; cost: Amount | null; price: Amount | null };
-type Txn = {
-  date: string;
-  flag: string;
-  payee: string | null;
-  narration: string;
-  meta: Record<string, string>;
-  postings: Posting[];
-};
 type ImportFile = {
   path: string;
   account: string;
   importer: string;
   txns: Txn[];
   duplicates: number;
-  balances: { date: string; account: string; amount: Amount }[];
+  needs_account: boolean[];
+  balances: Balance[];
   latest: string;
 };
 type Prepared = { files: ImportFile[]; unrecognized: string[]; errors: string[]; accounts: string[] };
@@ -28,7 +20,7 @@ const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
 
 export default function ImportView(props: { project: string }) {
   const [prepared, setPrepared] = useState<Prepared | null>(null);
-  // Chosen counter-account per single-posting row, keyed "file:row".
+  // Chosen counter-account per unbalanced row, keyed "file:row".
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [result, setResult] = useState<Committed | null>(null);
   const [error, setError] = useState("");
@@ -54,7 +46,7 @@ export default function ImportView(props: { project: string }) {
       ...f,
       txns: f.txns.map((t, ti) => {
         const acc = choices[`${fi}:${ti}`];
-        return t.postings.length === 1 && acc
+        return f.needs_account[ti] && acc
           ? { ...t, postings: [...t.postings, { account: acc, amount: null, cost: null, price: null }] }
           : t;
       }),
@@ -139,7 +131,7 @@ export default function ImportView(props: { project: string }) {
                       <td>{[t.payee, t.narration].filter(Boolean).join(" / ")}</td>
                       <td>{fmt(t.postings[0]?.amount ?? null)}</td>
                       <td>
-                        {t.postings.length === 1 ? (
+                        {f.needs_account[ti] ? (
                           <select
                             aria-label="Account"
                             value={choices[`${fi}:${ti}`] ?? ""}

@@ -20,6 +20,9 @@ pub struct ImportFile {
     /// Rows hidden because the ledger already has them.
     #[serde(default)]
     pub duplicates: usize,
+    /// Per txn: true when a counter-account is still to be picked (output only).
+    #[serde(default)]
+    pub needs_account: Vec<bool>,
     pub balances: Vec<Balance>,
     pub latest: NaiveDate,
 }
@@ -123,6 +126,7 @@ pub fn prepare_import(project: String, paths: Vec<String>) -> Result<Prepared, S
                     path,
                     account: ex.account,
                     importer: ex.importer,
+                    needs_account: txns.iter().map(|t| !t.is_balanced()).collect(),
                     txns,
                     duplicates,
                     balances: ex
@@ -161,7 +165,7 @@ fn commit(
     for f in files {
         for t in &f.txns {
             let mut t = t.clone();
-            if t.postings.len() == 1 {
+            if !t.is_balanced() {
                 t.postings.push(Posting::new(UNCATEGORIZED, None));
                 t.flag = '!';
             }
@@ -299,6 +303,7 @@ mod tests {
             importer: "scotia-chequing".into(),
             txns,
             duplicates: 0,
+            needs_account: vec![],
             balances: vec![Balance {
                 date: d(2, 11),
                 account: "Assets:Bank".into(),

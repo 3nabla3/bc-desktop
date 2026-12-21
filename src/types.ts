@@ -1,7 +1,9 @@
 // Mirrors src-tauri/src/model.rs and ledger.rs. Numbers are decimal strings, dates "YYYY-MM-DD".
 
 export type Amount = { number: string; currency: string };
-export type Posting = { account: string; amount: Amount | null; cost: Amount | null; price: Amount | null };
+// `{}` (amount null), `{per-unit}` or `{{total}}`.
+export type Cost = { amount: Amount | null; total: boolean };
+export type Posting = { account: string; amount: Amount | null; cost: Cost | null; price: Amount | null };
 export type Txn = {
   date: string;
   flag: string;

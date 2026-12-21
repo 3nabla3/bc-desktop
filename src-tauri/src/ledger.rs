@@ -1,7 +1,7 @@
 //! Minimal beancount reader: options, includes, open + metadata,
 //! transactions' date/postings, balance. And the append-only writer.
 
-use crate::model::{Amount, Balance, Open, Posting, Txn};
+use crate::model::{Amount, Balance, Cost, Open, Posting, Txn};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -226,8 +226,13 @@ fn parse_posting(line: &str) -> Result<Posting, String> {
     let (amount, cost) = match rest.split_once('{') {
         Some((a, c)) => {
             let c = c.trim_end().strip_suffix('}').ok_or("unclosed {")?;
-            // Only the per-unit cost; a lot date/label after ',' is dropped.
-            (a, opt(c.split(',').next().unwrap_or(""))?)
+            let (c, total) = match c.strip_prefix('{') {
+                Some(t) => (t.strip_suffix('}').ok_or("unclosed {{")?, true),
+                None => (c, false),
+            };
+            // Only the cost amount; a lot date/label after ',' is dropped.
+            let amount = opt(c.split(',').next().unwrap_or(""))?;
+            (a, Some(Cost { amount, total }))
         }
         None => (rest, None),
     };
@@ -436,7 +441,7 @@ include "missing.beancount"
         );
         let p = &t.postings[0];
         assert_eq!(p.amount, Some(Amount::new(d("2"), "VFV")));
-        assert_eq!(p.cost, Some(Amount::new(d("100.50"), "CAD")));
+        assert_eq!(p.cost, Some(Cost { amount: Some(Amount::new(d("100.50"), "CAD")), total: false }));
         assert_eq!(p.price, Some(Amount::new(d("101"), "CAD")));
         assert_eq!(t.postings[1].price, Some(Amount::new(d("25"), "CAD")));
         assert_eq!(t.postings[2].amount, None);
