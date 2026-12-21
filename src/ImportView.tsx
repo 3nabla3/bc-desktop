@@ -5,8 +5,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Card from "react-bootstrap/Card";
-import ListGroup from "react-bootstrap/ListGroup";
 import Stack from "react-bootstrap/Stack";
+import Table from "react-bootstrap/Table";
 import type { Amount, Committed, Prepared } from "./types";
 
 export const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
@@ -90,27 +90,52 @@ export default function ImportView(props: {
         {error && <Alert variant="danger">{error}</Alert>}
         {prepared && (
           <>
-            <ListGroup className="mb-3">
-              {prepared.files.map((f) => (
-                <ListGroup.Item key={f.path} title={f.path}>
-                  {fileName(f.path)} → {f.account} ({f.importer}),{" "}
-                  {f.txns.length} new, {f.duplicates} duplicates
-                  {f.balances
-                    .map((b) => `, balance ${b.date} ${fmt(b.amount)}`)
-                    .join("")}
-                </ListGroup.Item>
-              ))}
-              {prepared.unrecognized.map((p) => (
-                <ListGroup.Item key={p} variant="warning" title={p}>
-                  {fileName(p)}: unrecognized, skipped
-                </ListGroup.Item>
-              ))}
-              {prepared.errors.map((e) => (
-                <ListGroup.Item key={e} variant="danger">
-                  {e}
-                </ListGroup.Item>
-              ))}
-            </ListGroup>
+            <Table size="sm" responsive>
+              <thead>
+                <tr>
+                  <th>File</th>
+                  <th>Account</th>
+                  <th>Importer</th>
+                  <th className="text-end">New</th>
+                  <th className="text-end">Duplicates</th>
+                  <th>Balance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {prepared.files.map((f) => (
+                  // Grey out files that import nothing, so the rest stand out.
+                  <tr
+                    key={f.path}
+                    className={f.txns.length ? undefined : "opacity-50"}
+                  >
+                    <td title={f.path}>{fileName(f.path)}</td>
+                    <td>{f.account}</td>
+                    <td className="text-body-secondary">{f.importer}</td>
+                    <td className="text-end">{f.txns.length}</td>
+                    <td className="text-end">{f.duplicates}</td>
+                    <td>
+                      {f.balances.map((b, i) => (
+                        <div key={i}>
+                          {b.date} {fmt(b.amount)}
+                        </div>
+                      ))}
+                    </td>
+                  </tr>
+                ))}
+                {prepared.unrecognized.map((p) => (
+                  <tr key={p} className="table-warning">
+                    <td colSpan={6} title={p}>
+                      {fileName(p)}: unrecognized, skipped
+                    </td>
+                  </tr>
+                ))}
+                {prepared.errors.map((e) => (
+                  <tr key={e} className="table-danger">
+                    <td colSpan={6}>{e}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
             <Stack direction="horizontal" gap={2}>
               <Button
                 onClick={start}
