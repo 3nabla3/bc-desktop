@@ -1,0 +1,8 @@
+"date","transaction","description","amount","balance","currency"
+"2026-03-02","EFT","Deposit","1000.00","1000.00","CAD"
+"2026-03-03","BUY","ABCD - Example Index Fund - Total Market ETF: Bought 8.0000 shares at $30.12 per share (executed at 2026-03-03)","-241.00","759.00","CAD"
+"2026-03-10","LOAN","ABCD - Example Index Fund - Total Market ETF: Loan of 4.0000 shares outstanding (executed at 2026-03-10)","0.0","4.0","ABCD"
+"2026-03-12","FPLINT","Stock lending monthly interest payment","0.04","759.04","CAD"
+"2026-03-16","DIV","ABCD - Example Index Fund - Total Market ETF: Cash dividend distribution, received on 2026-03-16, record date of 2026-03-09","1.25","760.29","CAD"
+"2026-03-20","SELL","ABCD - Example Index Fund - Total Market ETF: Sold 2.0000 shares at $31.00 per share (executed at 2026-03-20)","62.00","822.29","CAD"
+"2026-03-25","RECALL","ABCD - Example Index Fund - Total Market ETF: Recall of 4.0000 shares (executed at 2026-03-25)","0.0","0.0","ABCD"

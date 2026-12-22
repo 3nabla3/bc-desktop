@@ -1,22 +1,51 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod accounts;
+mod import;
+mod importers;
+mod ledger;
+mod lifecycle;
+mod model;
+mod project;
+mod scaffold;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be the first plugin. A second launch hands its project path to this window.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        use tauri::{Emitter, Manager};
+        if let Some(path) = lifecycle::project_arg(&argv) {
+            // A relative path is relative to the second launch's cwd, not ours.
+            let _ = app.emit("open-project", std::path::Path::new(&cwd).join(path));
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // The updater crate is desktop-only (see Cargo.toml)
             #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![
+            scaffold::create_project,
+            scaffold::importer_fields,
+            lifecycle::open_project,
+            lifecycle::startup_project,
+            lifecycle::close_project,
+            import::prepare_import,
+            import::commit_import,
+            accounts::load_ledger,
+            accounts::add_account,
+            accounts::update_account,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -1,57 +1,90 @@
-import { useEffect, useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import "./App.css";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { ask } from "@tauri-apps/plugin-dialog";
+import StartScreen from "./StartScreen";
+import Wizard from "./Wizard";
+import ProjectView from "./ProjectView";
+import Container from "react-bootstrap/Container";
+
+// Which screen is shown. `project` is the path of the open .bc-desktop file.
+export type Screen =
+  | { kind: "start"; message?: string }
+  | { kind: "wizard" }
+  | { kind: "project"; project: string };
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
   const [version, setVersion] = useState("");
+  const [screen, setScreen] = useState<Screen>({ kind: "start" });
+
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+
+  // Validates and remembers the project; on error, back to the start screen with the message.
+  async function openProject(path: string) {
+    try {
+      await invoke("open_project", { path });
+      setScreen({ kind: "project", project: path });
+    } catch (e) {
+      setScreen({ kind: "start", message: String(e) });
+    }
+  }
+
+  async function closeProject() {
+    await invoke("close_project");
+    setScreen({ kind: "start" });
+  }
 
   useEffect(() => {
     getVersion().then(setVersion);
+    invoke<string | null>("startup_project").then(
+      (path) => {
+        if (path) openProject(path);
+      },
+      (message) => setScreen({ kind: "start", message: String(message) }),
+    );
+    // A second launch (e.g. double-clicking another .bc-desktop file) lands here.
+    const unlisten = listen<string>("open-project", async ({ payload }) => {
+      const current = screenRef.current;
+      const name = (p: string) => p.split(/[\\/]/).pop();
+      if (current.kind === "project" && current.project === payload) return;
+      if (
+        current.kind !== "start" &&
+        !(await ask(
+          `Close ${current.kind === "project" ? name(current.project) : "the new project wizard"} and open ${name(payload)}?`,
+        ))
+      )
+        return;
+      openProject(payload);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
-
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
+    <Container as="main" className="py-4">
+      {screen.kind === "start" && (
+        <StartScreen
+          message={screen.message}
+          onOpen={openProject}
+          onNew={() => setScreen({ kind: "wizard" })}
         />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-      <span className="app-version">v{version}</span>
-    </main>
+      )}
+      {screen.kind === "wizard" && (
+        <Wizard
+          onCreated={openProject}
+          onCancel={() => setScreen({ kind: "start" })}
+        />
+      )}
+      {screen.kind === "project" && (
+        <ProjectView project={screen.project} onClose={closeProject} />
+      )}
+      <small className="position-fixed bottom-0 start-0 m-2 text-body-secondary">
+        v{version}
+      </small>
+    </Container>
   );
 }
 

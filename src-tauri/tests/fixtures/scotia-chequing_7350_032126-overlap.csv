@@ -1,0 +1,7 @@
+﻿Filter,Date,Description,Sub-description,Type of Transaction,Amount,Balance
+"March 2026, From date=2026-03-09, To date=2026-03-21","2026-03-19","withdrawal","Card Payment Visa ","Debit","-500.00","2595.42"
+"","2026-03-16","payroll deposit","Northwind Corp ","Credit","1850.00","3095.42"
+"","2026-03-12","withdrawal","Free Interac E-Transfer ","Debit","-60.00","1245.42"
+"","2026-03-12","withdrawal","Free Interac E-Transfer ","Debit","-45.00","1305.42"
+"","2026-03-10","interest","","Credit","0.42","1350.42"
+"","2026-03-09","withdrawal","Rent Co Ltd ","Debit","-1400.00","1350.00"

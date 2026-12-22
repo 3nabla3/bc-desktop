@@ -3,7 +3,7 @@ name: Release
 # Bump version in src-tauri/Cargo.toml, commit, then: git tag v0.2.0 && git push origin v0.2.0
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
 
 jobs:
   release:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos-latest, ubuntu-22.04, windows-latest]
+        platform: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
@@ -38,7 +38,11 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: "./src-tauri -> target"
+
+      - name: Run tests
+        run: cargo test
+        working-directory: src-tauri
 
       - run: bun install --frozen-lockfile
 
@@ -49,8 +53,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: 'bc-desktop ${{ github.ref_name }}'
-          releaseBody: 'Download the installer for your platform below.'
+          releaseName: "bc-desktop ${{ github.ref_name }}"
+          releaseBody: "Download the installer for your platform below."
           releaseDraft: true
           prerelease: false
           updaterJsonPreferNsis: true
