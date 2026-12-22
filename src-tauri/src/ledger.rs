@@ -569,7 +569,7 @@ include "missing.beancount"
             l.errors,
             [format!(
                 "Assets:B is opened in {}; {MISPLACED_OPEN}",
-                Path::new("j/x.beancount").display()
+                Path::new("j").join("x.beancount").display()
             )]
         );
     }
