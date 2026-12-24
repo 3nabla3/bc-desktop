@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Card from "react-bootstrap/Card";
+import Dropdown from "react-bootstrap/Dropdown";
 import Navbar from "react-bootstrap/Navbar";
+import SplitButton from "react-bootstrap/SplitButton";
 import Table from "react-bootstrap/Table";
 import AccountModal from "./AccountModal";
 import CategorizeView from "./CategorizeView";
@@ -16,6 +19,8 @@ export default function ProjectView(props: {
 }) {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [error, setError] = useState("");
+  // Why the folder or terminal didn't open.
+  const [openError, setOpenError] = useState("");
   // The account modal: null when closed, `editing: null` when adding.
   const [modal, setModal] = useState<{ editing: Open | null } | null>(null);
   // Set while the categorize page is shown instead of the dashboard.
@@ -35,6 +40,13 @@ export default function ProjectView(props: {
     setNotes(c.notes);
   }
 
+  function reportOpening(opening: Promise<void>) {
+    opening.then(
+      () => setOpenError(""),
+      (e) => setOpenError(String(e)),
+    );
+  }
+
   if (importing)
     return (
       <CategorizeView
@@ -49,16 +61,33 @@ export default function ProjectView(props: {
     <>
       <Navbar className="mb-4 border-bottom">
         <Navbar.Brand>{ledger?.title ?? "Untitled ledger"}</Navbar.Brand>
-        <Button
+        <SplitButton
+          id="open-project-folder"
+          title="Open folder"
+          toggleLabel="More ways to open the folder"
           variant="outline-secondary"
           size="sm"
-          className="ms-auto"
-          onClick={props.onClose}
+          align="end"
+          className="ms-auto me-2"
+          onClick={() => reportOpening(revealItemInDir(props.project))}
         >
+          <Dropdown.Item
+            as="button"
+            onClick={() =>
+              reportOpening(
+                invoke<void>("open_terminal", { project: props.project }),
+              )
+            }
+          >
+            Open terminal
+          </Dropdown.Item>
+        </SplitButton>
+        <Button variant="outline-secondary" size="sm" onClick={props.onClose}>
           Close project
         </Button>
       </Navbar>
       {error && <Alert variant="danger">{error}</Alert>}
+      {openError && <Alert variant="danger">{openError}</Alert>}
       {!!ledger?.errors.length && (
         <Alert variant="danger">
           <ul className="mb-0">
