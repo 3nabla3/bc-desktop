@@ -52,3 +52,11 @@ export type Prepared = {
   accounts: string[];
 };
 export type Committed = { ledger: Ledger; notes: string[] };
+
+// Mirrors src-tauri/src/lifecycle.rs.
+export type RecentProject = {
+  path: string;
+  folder: string;
+  title: string;
+  found: boolean;
+};
