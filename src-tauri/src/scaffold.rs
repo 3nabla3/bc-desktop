@@ -6,7 +6,7 @@ use crate::project::{EXTENSION, FORMAT, ProjectFile};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const ALWAYS: &[&str] = &["Equity:Opening-Balances", "Expenses:Uncategorized"];
 
@@ -25,6 +25,34 @@ fn slug(title: &str) -> String {
         .to_string()
 }
 
+/// Folder name for `title`, without the characters an OS forbids.
+fn folder_name(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(60)
+        .collect();
+    name.trim_start()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string()
+}
+
+/// Where a project titled `title` goes inside the `parent` folder.
+fn project_root(parent: &str, title: &str) -> Result<PathBuf, String> {
+    let name = folder_name(title);
+    // The name can be empty even with a slug: 60 dots, then a letter.
+    if slug(title).is_empty() || name.is_empty() {
+        return Err("title is required".into());
+    }
+    Ok(Path::new(parent).join(name))
+}
+
 /// Write a new file, failing if it already exists.
 fn create(path: &Path, text: &str) -> Result<(), String> {
     std::fs::OpenOptions::new()
@@ -35,12 +63,21 @@ fn create(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Scaffold a project in `folder` (must be empty or missing). `accounts` and
-/// `categories` are opens built by the wizard. Returns the `.bc-desktop` path.
+/// The folder `create_project` would use, for the wizard's preview. None without a usable title.
+#[tauri::command]
+pub fn project_folder(parent: String, title: String) -> Option<String> {
+    project_root(&parent, &title)
+        .ok()
+        .map(|root| root.to_string_lossy().into_owned())
+}
+
+/// Scaffold a project in a subfolder of `parent` named after `title` (must be empty or
+/// missing). `accounts` and `categories` are opens built by the wizard. Returns the
+/// `.bc-desktop` path.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn create_project(
-    folder: String,
+    parent: String,
     title: String,
     currency: String,
     start_date: NaiveDate,
@@ -48,11 +85,8 @@ pub fn create_project(
     accounts: Vec<Open>,
     categories: Vec<Open>,
 ) -> Result<String, String> {
-    let root = Path::new(&folder);
-    let name = slug(&title);
-    if name.is_empty() {
-        return Err("title is required".into());
-    }
+    let root = project_root(&parent, &title)?;
+    let folder = root.display();
     if let Some(c) = std::iter::once(&currency)
         .chain(&currencies)
         .find(|c| !valid_currency(c))
@@ -66,8 +100,8 @@ pub fn create_project(
             return Err(format!("{} is listed twice", o.account));
         }
     }
-    std::fs::create_dir_all(root).map_err(|e| format!("{folder}: {e}"))?;
-    if std::fs::read_dir(root)
+    std::fs::create_dir_all(&root).map_err(|e| format!("{folder}: {e}"))?;
+    if std::fs::read_dir(&root)
         .map_err(|e| format!("{folder}: {e}"))?
         .next()
         .is_some()
@@ -101,7 +135,7 @@ pub fn create_project(
     opens.extend(categories);
     let accounts_text: String = opens.iter().map(|o| o.to_beancount() + "\n").collect();
 
-    let file = root.join(format!("{name}.{EXTENSION}"));
+    let file = root.join(format!("{}.{EXTENSION}", slug(&title)));
     let settings = ProjectFile {
         format: FORMAT,
         ledger: "ledger.beancount".into(),
@@ -138,10 +172,10 @@ mod tests {
         }
     }
 
-    fn run(folder: &Path) -> Result<String, String> {
+    fn run(parent: &Path, title: &str) -> Result<String, String> {
         create_project(
-            folder.to_string_lossy().into(),
-            "Personal Ledger!".into(),
+            parent.to_string_lossy().into(),
+            title.into(),
             "CAD".into(),
             NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
             vec!["USD".into(), "CAD".into()],
@@ -157,8 +191,10 @@ mod tests {
     #[test]
     fn scaffolds_project() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("new");
-        let file = run(&root).unwrap();
+        // What else the parent holds doesn't matter.
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        let root = dir.path().join("Personal Ledger!");
+        let file = run(dir.path(), "Personal Ledger!").unwrap();
         assert_eq!(
             file,
             root.join("personal-ledger.bc-desktop").to_string_lossy()
@@ -184,9 +220,50 @@ mod tests {
     }
 
     #[test]
-    fn refuses_non_empty_folder() {
+    fn refuses_non_empty_subfolder() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("x"), "").unwrap();
-        assert!(run(dir.path()).unwrap_err().contains("not empty"));
+        let root = dir.path().join("Home");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("x"), "").unwrap();
+        assert_eq!(
+            run(dir.path(), "Home").unwrap_err(),
+            format!("{} is not empty", root.display())
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn uses_empty_subfolder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Home")).unwrap();
+        assert!(run(dir.path(), "Home").is_ok());
+    }
+
+    #[test]
+    fn folder_name_is_safe() {
+        assert_eq!(folder_name("Hello World"), "Hello World");
+        assert_eq!(folder_name(r#"a/b\c:d*e?f"g<h>i|j"#), "a-b-c-d-e-f-g-h-i-j");
+        assert_eq!(folder_name("a\tb"), "a-b");
+        assert_eq!(folder_name(" ..Home. . "), "..Home");
+        assert_eq!(folder_name(&"é".repeat(80)).chars().count(), 60);
+    }
+
+    #[test]
+    fn title_with_forbidden_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = run(dir.path(), "Home / Business").unwrap();
+        let root = dir.path().join("Home - Business");
+        assert_eq!(Path::new(&file).parent(), Some(root.as_path()));
+        let ledger = std::fs::read_to_string(root.join("ledger.beancount")).unwrap();
+        assert!(ledger.contains("option \"title\" \"Home / Business\""));
+    }
+
+    #[test]
+    fn title_without_a_slug_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(run(dir.path(), "..").unwrap_err(), "title is required");
+        assert_eq!(project_folder("/x".into(), "..".into()), None);
+        let dots = ".".repeat(60) + "a";
+        assert_eq!(project_folder("/x".into(), dots), None);
     }
 }
