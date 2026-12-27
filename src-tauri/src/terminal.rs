@@ -1,7 +1,7 @@
 //! Open the user's terminal in the project folder.
 
-use crate::project;
-use std::ffi::{OsStr, OsString};
+use crate::{environment, project};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
@@ -46,45 +46,6 @@ fn launchers() -> Vec<Command> {
     .collect()
 }
 
-/// Environment changes that undo what an AppImage sets for itself, so programs run in the
-/// terminal don't load its bundled libraries. `None` means remove the variable.
-fn appimage_cleanup(
-    variables: &[(OsString, OsString)],
-    appimage_directory: &OsStr,
-) -> Vec<(OsString, Option<OsString>)> {
-    // Set by the AppImage launcher, but without a path that gives them away.
-    const LAUNCHER_VARIABLES: [&str; 6] = [
-        "APPDIR",
-        "APPIMAGE",
-        "ARGV0",
-        "OWD",
-        "GDK_BACKEND",
-        "GTK_THEME",
-    ];
-    let is_bundled = |path: &Path| path.starts_with(appimage_directory);
-
-    variables
-        .iter()
-        .filter_map(|(name, value)| {
-            if LAUNCHER_VARIABLES.iter().any(|variable| name == variable) {
-                return Some((name.clone(), None));
-            }
-            let paths: Vec<_> = std::env::split_paths(value).collect();
-            if !paths.iter().any(|path| is_bundled(path)) {
-                return None;
-            }
-            let kept: Vec<_> = paths
-                .into_iter()
-                .filter(|path| !path.as_os_str().is_empty() && !is_bundled(path))
-                .collect();
-            let cleaned = std::env::join_paths(kept)
-                .ok()
-                .filter(|joined| !joined.is_empty());
-            Some((name.clone(), cleaned))
-        })
-        .collect()
-}
-
 /// Starts the first launcher that works, in `directory`.
 fn launch_first(
     launchers: Vec<Command>,
@@ -98,17 +59,10 @@ fn launch_first(
     let mut child = launchers
         .into_iter()
         .find_map(|mut launcher| {
-            environment_changes
-                .iter()
-                .for_each(|(name, value)| match value {
-                    Some(value) => {
-                        launcher.env(name, value);
-                    }
-                    None => {
-                        launcher.env_remove(name);
-                    }
-                });
-            launcher.current_dir(directory).spawn().ok()
+            environment::apply(&mut launcher, environment_changes)
+                .current_dir(directory)
+                .spawn()
+                .ok()
         })
         .ok_or("No terminal found.")?;
     // Reaps the process when the terminal closes.
@@ -121,11 +75,11 @@ pub fn open_terminal(project: String) -> Result<(), String> {
     // Absolute, because the project path from the command line can be relative.
     let file = std::path::absolute(&project).map_err(|e| format!("{project}: {e}"))?;
     let project = project::load(&file)?;
-    let environment_changes = std::env::var_os("APPDIR")
-        .filter(|directory| !directory.is_empty())
-        .map(|directory| appimage_cleanup(&std::env::vars_os().collect::<Vec<_>>(), &directory))
-        .unwrap_or_default();
-    launch_first(launchers(), project.root(), &environment_changes)
+    launch_first(
+        launchers(),
+        project.root(),
+        &environment::appimage_cleanup(),
+    )
 }
 
 #[cfg(all(test, unix))]
@@ -188,28 +142,6 @@ mod tests {
         assert_eq!(
             launch_first(missing(), &gone, &[]),
             Err(format!("{} was not found.", gone.display()))
-        );
-    }
-
-    #[test]
-    fn appimage_paths_are_removed() {
-        let variables: Vec<(OsString, OsString)> = [
-            ("APPDIR", "/tmp/.mount_bc"),
-            ("LD_LIBRARY_PATH", "/tmp/.mount_bc/usr/lib:"),
-            ("PATH", "/tmp/.mount_bc/usr/bin:/usr/bin:/bin"),
-            ("GDK_BACKEND", "x11"),
-            ("HOME", "/home/someone"),
-        ]
-        .map(|(name, value)| (name.into(), value.into()))
-        .into();
-        assert_eq!(
-            appimage_cleanup(&variables, OsStr::new("/tmp/.mount_bc")),
-            vec![
-                ("APPDIR".into(), None),
-                ("LD_LIBRARY_PATH".into(), None),
-                ("PATH".into(), Some("/usr/bin:/bin".into())),
-                ("GDK_BACKEND".into(), None),
-            ]
         );
     }
 }
