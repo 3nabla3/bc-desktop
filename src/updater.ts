@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -16,6 +17,8 @@ export async function checkForUpdate() {
       },
     );
     if (!yes) return;
+    // A running Fava would keep its files, and the app, in use.
+    await invoke("close_fava");
     await update.downloadAndInstall();
     await relaunch();
   } catch (e) {
