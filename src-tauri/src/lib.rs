@@ -6,6 +6,7 @@ mod lifecycle;
 mod model;
 mod project;
 mod scaffold;
+mod terminal;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -45,6 +46,7 @@ pub fn run() {
             accounts::load_ledger,
             accounts::add_account,
             accounts::update_account,
+            terminal::open_terminal,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
