@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "fetch-uv": "bun scripts/fetch-uv.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

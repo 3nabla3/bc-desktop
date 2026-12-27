@@ -3,9 +3,9 @@
   "productName": "bc-desktop",
   "identifier": "com.alban.bc-desktop",
   "build": {
-    "beforeDevCommand": "bun run dev",
+    "beforeDevCommand": "bun run fetch-uv && bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
+    "beforeBuildCommand": "bun run fetch-uv && bun run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -23,6 +23,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": ["binaries/uv*"],
     "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",

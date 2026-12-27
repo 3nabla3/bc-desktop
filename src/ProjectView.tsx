@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
@@ -11,12 +12,17 @@ import Table from "react-bootstrap/Table";
 import AccountModal from "./AccountModal";
 import CategorizeView from "./CategorizeView";
 import ImportView from "./ImportView";
+import ReportsCard from "./ReportsCard";
 import type { Committed, Ledger, Open, Prepared } from "./types";
 
-export default function ProjectView(props: {
-  project: string;
-  onClose: () => void;
-}) {
+type ProjectViewProps = { project: string; onClose: () => void };
+
+/** Keyed, so switching projects closes the old one completely and starts afresh. */
+export default function ProjectView(props: ProjectViewProps) {
+  return <OpenProject key={props.project} {...props} />;
+}
+
+function OpenProject(props: ProjectViewProps) {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [error, setError] = useState("");
   // Why the folder or terminal didn't open.
@@ -27,16 +33,55 @@ export default function ProjectView(props: {
   const [importing, setImporting] = useState<Prepared | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
 
+  const projectClosed = useRef(false);
+  // Goes up on each load and each new ledger, so a slow load can't replace a newer ledger.
+  const ledgerVersion = useRef(0);
+
+  function showLedger(newLedger: Ledger) {
+    ledgerVersion.current += 1;
+    setLedger(newLedger);
+    setError("");
+  }
+
   useEffect(() => {
-    invoke<Ledger>("load_ledger", { project: props.project }).then(
-      setLedger,
-      (e) => setError(String(e)),
+    projectClosed.current = false;
+    return () => {
+      projectClosed.current = true;
+      invoke("close_fava").catch((e) =>
+        console.warn("Closing Fava failed:", e),
+      );
+    };
+  }, []);
+
+  // Loads again on focus, to pick up edits made in Fava or a text editor.
+  useEffect(() => {
+    function loadLedger() {
+      ledgerVersion.current += 1;
+      const version = ledgerVersion.current;
+      const isLatest = () => version === ledgerVersion.current;
+      invoke<Ledger>("load_ledger", { project: props.project }).then(
+        (loaded) => {
+          if (isLatest()) showLedger(loaded);
+        },
+        (e) => {
+          if (isLatest()) setError(String(e));
+        },
+      );
+    }
+    loadLedger();
+    const unlisten = getCurrentWindow().onFocusChanged(
+      ({ payload: focused }) => {
+        if (focused) loadLedger();
+      },
     );
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, [props.project]);
 
   function committed(c: Committed) {
     setImporting(null);
-    setLedger(c.ledger);
+    showLedger(c.ledger);
     setNotes(c.notes);
   }
 
@@ -47,20 +92,36 @@ export default function ProjectView(props: {
     );
   }
 
+  const title = ledger?.title ?? "Untitled ledger";
+
+  // Only hidden while importing: the key keeps it mounted, with its progress and error.
+  const reportsCard = (
+    <div key="reports" hidden={!!importing}>
+      <ReportsCard
+        project={props.project}
+        title={title}
+        isProjectClosed={() => projectClosed.current}
+      />
+    </div>
+  );
+
   if (importing)
     return (
-      <CategorizeView
-        project={props.project}
-        prepared={importing}
-        onDone={committed}
-        onCancel={() => setImporting(null)}
-      />
+      <>
+        <CategorizeView
+          project={props.project}
+          prepared={importing}
+          onDone={committed}
+          onCancel={() => setImporting(null)}
+        />
+        {reportsCard}
+      </>
     );
 
   return (
     <>
       <Navbar className="mb-4 border-bottom">
-        <Navbar.Brand>{ledger?.title ?? "Untitled ledger"}</Navbar.Brand>
+        <Navbar.Brand>{title}</Navbar.Brand>
         <SplitButton
           id="open-project-folder"
           title="Open folder"
@@ -106,6 +167,8 @@ export default function ProjectView(props: {
           </ul>
         </Alert>
       )}
+
+      {reportsCard}
 
       <Card className="mb-4">
         <Card.Header className="d-flex align-items-center">
@@ -163,7 +226,7 @@ export default function ProjectView(props: {
           editing={modal.editing}
           onClose={() => setModal(null)}
           onSaved={(l) => {
-            setLedger(l);
+            showLedger(l);
             setModal(null);
           }}
         />

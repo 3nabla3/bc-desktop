@@ -1,4 +1,6 @@
 mod accounts;
+mod environment;
+mod fava;
 mod import;
 mod importers;
 mod ledger;
@@ -25,6 +27,8 @@ pub fn run() {
         }
     }));
     builder
+        .manage(fava::Processes::default())
+        .on_window_event(fava::on_window_event)
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -47,7 +51,16 @@ pub fn run() {
             accounts::add_account,
             accounts::update_account,
             terminal::open_terminal,
+            fava::fava_installed,
+            fava::install_fava,
+            fava::open_fava,
+            fava::close_fava,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                fava::stop_all(app);
+            }
+        });
 }

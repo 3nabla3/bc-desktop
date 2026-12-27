@@ -40,11 +40,14 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
 
+      - run: bun install --frozen-lockfile
+
+      # Every cargo build needs the uv binary
+      - run: bun run fetch-uv
+
       - name: Run tests
         run: cargo test
         working-directory: src-tauri
-
-      - run: bun install --frozen-lockfile
 
       - uses: tauri-apps/tauri-action@v1
         env:
