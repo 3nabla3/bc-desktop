@@ -555,4 +555,40 @@ mod tests {
         let (kept, hidden) = dedup(&mut seen, overlap);
         assert!(hidden > 0 && !kept.is_empty() && kept.len() + hidden == total);
     }
+
+    #[test]
+    fn import_dedup_visa_fixtures() {
+        let open = crate::model::Open {
+            date: d(1, 1),
+            account: "Liabilities:Scotia:Visa".into(),
+            currencies: vec!["CAD".into()],
+            meta: BTreeMap::from([
+                ("importer".into(), "scotia-visa".into()),
+                ("card-last4".into(), "4821".into()),
+            ]),
+        };
+        let fixture = |name: &str| {
+            let text = std::fs::read_to_string(format!("tests/fixtures/{name}")).unwrap();
+            importers::extract(name, &text, &open, &[open.clone()])
+                .unwrap()
+                .txns
+        };
+        let mut seen = counts(&fixture("scotia-visa.csv"));
+        let (kept, hidden) = dedup(&mut seen, fixture("scotia-visa-overlap.csv"));
+        assert_eq!(hidden, 3);
+        // The diner was pending (31.00) in the base file, so its posted row is new.
+        assert_eq!(
+            kept.iter()
+                .map(|t| (
+                    t.narration.as_str(),
+                    t.postings[0].amount.as_ref().unwrap().number
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("harbour pharmacy", Decimal::new(-1280, 2)),
+                ("lantern cafe", Decimal::new(-675, 2)),
+                ("pending diner", Decimal::new(-3410, 2)),
+            ]
+        );
+    }
 }
