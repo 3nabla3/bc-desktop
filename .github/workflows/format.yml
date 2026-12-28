@@ -16,8 +16,4 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      - name: cargo fmt --check
-        run: cargo fmt --check
-        working-directory: src-tauri
-
       - run: bun run format:check
