@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "bc-desktop",
-  "identifier": "com.alban.bc-desktop",
+  "productName": "Beanbook",
+  "identifier": "com.alban.beanbook",
   "build": {
     "beforeDevCommand": "bun run fetch-uv && bun run dev",
     "devUrl": "http://localhost:1420",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "bc-desktop",
+        "title": "Beanbook",
         "width": 800,
         "height": 600
       }
@@ -22,6 +22,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "3nabla3",
     "targets": "all",
     "resources": ["binaries/uv*"],
     "createUpdaterArtifacts": true,
@@ -34,10 +35,10 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["bc-desktop"],
-        "name": "bc-desktop project",
-        "description": "bc-desktop project",
-        "mimeType": "application/x-bc-desktop",
+        "ext": ["beanbook"],
+        "name": "Beanbook project",
+        "description": "Beanbook project",
+        "mimeType": "application/x-beanbook",
         "role": "Editor"
       }
     ]

@@ -8,7 +8,7 @@ import Wizard from "./Wizard";
 import ProjectView from "./ProjectView";
 import Container from "react-bootstrap/Container";
 
-// Which screen is shown. `project` is the path of the open .bc-desktop file.
+// Which screen is shown. `project` is the path of the open .beanbook file.
 export type Screen =
   | { kind: "start"; message?: string }
   | { kind: "wizard" }
@@ -44,7 +44,7 @@ function App() {
       },
       (message) => setScreen({ kind: "start", message: String(message) }),
     );
-    // A second launch (e.g. double-clicking another .bc-desktop file) lands here.
+    // A second launch (e.g. double-clicking another .beanbook file) lands here.
     const unlisten = listen<string>("open-project", async ({ payload }) => {
       const current = screenRef.current;
       const name = (p: string) => p.split(/[\\/]/).pop();

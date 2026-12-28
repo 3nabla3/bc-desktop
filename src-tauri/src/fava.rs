@@ -505,6 +505,18 @@ mod process_tests {
     use super::*;
     use std::time::Instant;
 
+    /// A free port that refuses connections. A process started by another test can inherit
+    /// `free_port`'s listener, which keeps accepting until that process has launched.
+    fn closed_port() -> u16 {
+        let port = free_port().unwrap();
+        std::iter::repeat_with(|| {
+            std::thread::sleep(Duration::from_millis(1));
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        })
+        .find(Result::is_err);
+        port
+    }
+
     fn script(text: &str) -> Command {
         let mut command = Command::new("sh");
         command.args(["-c", text]);
@@ -548,7 +560,7 @@ mod process_tests {
 
     #[test]
     fn ready_once_the_port_accepts() {
-        let port = free_port().unwrap();
+        let port = closed_port();
         let listener = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             TcpListener::bind((Ipv4Addr::LOCALHOST, port))
@@ -571,7 +583,7 @@ mod process_tests {
         let error = start(
             &server,
             script("echo printed; echo broken >&2; exit 1"),
-            free_port().unwrap(),
+            closed_port(),
             START_TIMEOUT,
         )
         .unwrap_err();
@@ -586,13 +598,7 @@ mod process_tests {
         let server = Mutex::new(None);
         let mut command = script(r#"echo $$ > "$0"; echo waiting; exec sleep 60"#);
         command.arg(&process_file);
-        let error = start(
-            &server,
-            command,
-            free_port().unwrap(),
-            Duration::from_millis(500),
-        )
-        .unwrap_err();
+        let error = start(&server, command, closed_port(), Duration::from_millis(500)).unwrap_err();
         assert_eq!(error, "Fava took too long to start.\nwaiting");
         assert!(lock(&server).is_none());
         let process = std::fs::read_to_string(process_file).unwrap();
@@ -611,7 +617,7 @@ mod process_tests {
                 start(
                     &server,
                     script("exec sleep 60"),
-                    free_port().unwrap(),
+                    closed_port(),
                     START_TIMEOUT,
                 )
             });
