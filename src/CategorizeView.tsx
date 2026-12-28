@@ -10,7 +10,7 @@ import Stack from "react-bootstrap/Stack";
 import { fileName, fmt } from "./ImportView";
 import type { Committed, Prepared } from "./types";
 
-const ROOTS = ["Expenses", "Income", "Assets", "Liabilities", "Equity"];
+const ROOTS = ["Expenses", "Income", "Assets", "Liabilities"];
 
 /** One unbalanced row at a time; the last Next writes the whole import. */
 export default function CategorizeView(props: {
@@ -90,7 +90,7 @@ export default function CategorizeView(props: {
     props.onCancel();
   }
 
-  const accounts = prepared.accounts.filter((a) => a !== f.account);
+  const accounts = f.accounts[ti];
 
   return (
     <Form onSubmit={next}>
