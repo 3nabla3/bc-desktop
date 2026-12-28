@@ -46,6 +46,8 @@ pub fn run() {
             lifecycle::open_project,
             lifecycle::startup_project,
             lifecycle::close_project,
+            lifecycle::recent_projects,
+            lifecycle::remove_recent_project,
             import::prepare_import,
             import::commit_import,
             accounts::load_ledger,
