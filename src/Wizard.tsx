@@ -51,7 +51,6 @@ export default function Wizard(props: {
   const [startDate, setStartDate] = useState(
     `${new Date().getFullYear()}-01-01`,
   );
-  const [others, setOthers] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
   const [categories, setCategories] = useState<Category[]>(
     DEFAULT_CATEGORIES.map(([type, account, description]) => ({
@@ -124,7 +123,6 @@ export default function Wizard(props: {
         title,
         currency,
         startDate,
-        currencies: others.split(/[\s,]+/).filter(Boolean),
         accounts,
         categories: cats,
       });
@@ -165,7 +163,7 @@ export default function Wizard(props: {
             />
           </Form.Group>
           <Form.Group className="mb-3" controlId="wizard-currency">
-            <Form.Label>Operating currency</Form.Label>
+            <Form.Label>Main currency</Form.Label>
             <Form.Control
               required
               value={currency}
@@ -185,20 +183,7 @@ export default function Wizard(props: {
       </Card>
 
       <Card className="mb-3">
-        <Card.Header>3. Other currencies</Card.Header>
-        <Card.Body>
-          <Form.Group controlId="wizard-others">
-            <Form.Label>Comma-separated, e.g. USD, EUR</Form.Label>
-            <Form.Control
-              value={others}
-              onChange={(e) => setOthers(e.target.value.toUpperCase())}
-            />
-          </Form.Group>
-        </Card.Body>
-      </Card>
-
-      <Card className="mb-3">
-        <Card.Header>4. Asset and liability accounts</Card.Header>
+        <Card.Header>3. Asset and liability accounts</Card.Header>
         <Card.Body>
           <Table size="sm">
             <thead>
@@ -301,7 +286,7 @@ export default function Wizard(props: {
       </Card>
 
       <Card className="mb-3">
-        <Card.Header>5. Expense and income categories</Card.Header>
+        <Card.Header>4. Expense and income categories</Card.Header>
         <Card.Body>
           <Card.Text className="text-body-secondary">
             Equity:Opening-Balances and Expenses:Uncategorized are always
