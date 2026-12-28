@@ -5,6 +5,7 @@ use crate::model::{Balance, Open, Price, Txn};
 use chrono::NaiveDate;
 
 mod adp_paystub;
+mod desjardins;
 mod scotia_chequing;
 mod scotia_visa;
 mod wealthsimple;
@@ -45,9 +46,10 @@ const IMPORTERS: &[(&str, IdentifyFn, ExtractFn)] = &[
         wealthsimple::extract,
     ),
     ("adp-paystub", adp_paystub::identify, adp_paystub::extract),
+    ("desjardins", desjardins::identify, desjardins::extract),
 ];
 
-/// ADP Canada only prints dollar signs.
+/// ADP Canada and Desjardins only print dollar signs.
 const CAD: &str = "CAD";
 
 /// The value of an importer's metadata key on its `open`.
@@ -111,5 +113,77 @@ pub fn importer_fields() -> Vec<(&'static str, Vec<&'static str>)> {
                 "retirement",
             ],
         ),
+        (
+            "desjardins",
+            vec!["symbol", "cash", "dpsp", "dpsp-income", "fees"],
+        ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn pdfs(dir: &Path) -> Vec<PathBuf> {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        entries
+            .into_iter()
+            .flat_map(|p| match p.is_dir() {
+                true => pdfs(&p),
+                false => vec![p],
+            })
+            .filter(|p| p.extension().is_some_and(|e| e == "pdf"))
+            .collect()
+    }
+
+    /// Real documents never enter this repository: this reads them where they are.
+    /// `BEANBOOK_PDF_ARCHIVE=<folder> cargo test archive -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs BEANBOOK_PDF_ARCHIVE"]
+    fn reads_every_pdf_of_the_archive() {
+        let archive = std::env::var("BEANBOOK_PDF_ARCHIVE").unwrap();
+        let open = |importer: &str, account: &str| Open {
+            date: NaiveDate::MIN,
+            account: account.into(),
+            currencies: vec![],
+            // Every field holds its own name, so the output shows which one was used.
+            meta: importer_fields()
+                .into_iter()
+                .filter(|(name, _)| *name == importer)
+                .flat_map(|(_, keys)| keys)
+                .chain(["importer"])
+                .map(|key| (key, if key == "importer" { importer } else { key }))
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+        };
+        let opens = [open("adp-paystub", "salary"), open("desjardins", "grsp")];
+        let read = |path: &PathBuf| -> Result<Extracted, String> {
+            let content = crate::pdf::text(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+            let open = identify("x.pdf", &content, &opens).ok_or("unrecognized")?;
+            extract("x.pdf", &content, open, &opens)
+        };
+        let paths = pdfs(Path::new(&archive));
+        assert!(!paths.is_empty());
+        let failed: Vec<String> = paths
+            .iter()
+            .filter_map(|path| match read(path) {
+                Ok(ex) => {
+                    let txns = ex.txns.iter().map(Txn::to_beancount);
+                    let balances = ex.balances.iter().map(Balance::to_beancount);
+                    let prices = ex.prices.iter().map(Price::to_beancount);
+                    txns.chain(balances)
+                        .chain(prices)
+                        .for_each(|t| print!("{t}"));
+                    None
+                }
+                Err(e) => Some(format!("{}: {e}", path.display())),
+            })
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
 }
