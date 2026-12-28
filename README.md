@@ -13,6 +13,11 @@ account with an importer has its file, or is ticked "No file this month".
 - PDF, in French: ADP Canada pay stubs ("Bulletin de paie") and Desjardins group
   retirement statements ("Votre relevé")
 
+A transfer between two of your accounts, such as a credit card payment, is in both
+statements. When the amounts match and the dates are at most 3 days apart, it becomes one
+transaction, with the later date in `transfer-date`. Keep that metadata: it is how the
+later side is recognized as a duplicate.
+
 The PDFs in `src-tauri/tests/fixtures` hold invented data. To write them again, run
 `cargo run --example make_pdf_fixtures` in `src-tauri`.
 

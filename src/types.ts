@@ -50,6 +50,14 @@ export type ImportFile = {
   prices: Price[];
   latest: string;
 };
+// Two statements' rows merged into one transaction. `amount` is positive.
+export type Transfer = {
+  date: string;
+  later_date: string;
+  from: string;
+  to: string;
+  amount: Amount;
+};
 // One per account with an importer. Nothing is written while one has problems.
 export type ChecklistItem = {
   account: string;
@@ -62,6 +70,7 @@ export type Prepared = {
   unrecognized: string[];
   errors: string[];
   accounts: string[];
+  transfers: Transfer[];
   checklist: ChecklistItem[];
 };
 export type Committed = { ledger: Ledger; notes: string[] };

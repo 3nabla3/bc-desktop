@@ -252,6 +252,33 @@ export default function ImportView(props: {
                 </tbody>
               </Table>
             )}
+            {prepared.transfers.length > 0 && (
+              <Table size="sm" responsive>
+                <caption className="caption-top">Matched transfers</caption>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>From</th>
+                    <th>To</th>
+                    <th className="text-end">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {prepared.transfers.map((transfer, index) => (
+                    <tr key={index}>
+                      <td>
+                        {transfer.date}
+                        {transfer.later_date !== transfer.date &&
+                          ` → ${transfer.later_date}`}
+                      </td>
+                      <td>{transfer.from}</td>
+                      <td>{transfer.to}</td>
+                      <td className="text-end">{fmt(transfer.amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
             <Stack direction="horizontal" gap={2}>
               <Button onClick={start} disabled={left > 0 || !anyNew}>
                 Import

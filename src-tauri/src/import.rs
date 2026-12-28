@@ -38,7 +38,20 @@ pub struct Prepared {
     pub errors: Vec<String>,
     /// Open account names, for the category dropdown.
     pub accounts: Vec<String>,
+    /// Transfers whose two sides were joined into one transaction.
+    pub transfers: Vec<Transfer>,
     pub checklist: Vec<ChecklistItem>,
+}
+
+/// A transfer between two of the user's accounts, seen in both statements.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Transfer {
+    pub date: NaiveDate,
+    /// The other statement's date.
+    pub later_date: NaiveDate,
+    pub from: String,
+    pub to: String,
+    pub amount: Amount,
 }
 
 /// An account whose file is expected every month.
@@ -62,6 +75,10 @@ pub struct Committed {
 const UNCATEGORIZED: &str = "Expenses:Uncategorized";
 /// The importer whose transactions replace the bank's row for the deposit.
 const PAY_STUBS: &str = "adp-paystub";
+/// How many days apart two statements can date the same transfer.
+const TRANSFER_DAYS: i64 = 3;
+/// Metadata of a joined transfer: the date of its later side.
+const TRANSFER_DATE: &str = "transfer-date";
 
 type Key = (String, NaiveDate, Decimal, String);
 
@@ -77,9 +94,17 @@ fn key(p: &Posting, date: NaiveDate) -> Option<Key> {
 
 /// The key of posting `p` of `t`. An elided leg has its inferred amount, so a
 /// transfer whose other side was picked in the review table dedups that side's
-/// statement.
+/// statement. In a joined transfer, every posting but the first has the date
+/// of the later side.
 fn posting_key(t: &Txn, p: &Posting) -> Option<Key> {
-    key(p, t.date).or_else(|| key(&inferred(t, p)?, t.date))
+    let is_first = t.postings.first().is_some_and(|f| std::ptr::eq(f, p));
+    let later_date = t
+        .meta
+        .get(TRANSFER_DATE)
+        .filter(|_| !is_first)
+        .and_then(|d| d.parse().ok());
+    let date = later_date.unwrap_or(t.date);
+    key(p, date).or_else(|| key(&inferred(t, p)?, date))
 }
 
 /// How many postings with each (account, date, amount) the ledger has.
@@ -201,6 +226,16 @@ fn deposit_counts<'a>(txns: impl Iterator<Item = &'a Txn>) -> BTreeMap<Key, usiz
     found
 }
 
+/// For each key, the most any one file has: overlapping files repeat the same rows.
+fn most_in_one_file(files: impl Iterator<Item = BTreeMap<Key, usize>>) -> BTreeMap<Key, usize> {
+    let mut found = BTreeMap::new();
+    for (k, n) in files.flatten() {
+        let most = found.entry(k).or_default();
+        *most = n.max(*most);
+    }
+    found
+}
+
 /// Why the pay stubs of the salary account `open` can't be imported with the
 /// other files: a deposit without its stub or the reverse, or a deposit that
 /// an older import wrote without its split.
@@ -227,14 +262,11 @@ fn stub_problems(
         t.payee.as_ref().is_some_and(is_payee) && amount.is_some_and(|a| a.number > Decimal::ZERO)
     };
     let banks = of(deposit_account);
-    // Overlapping files repeat the same deposits: the most any one file has.
-    let mut deposits: BTreeMap<Key, usize> = BTreeMap::new();
-    for bank in &banks {
-        for (k, n) in deposit_counts(bank.txns.iter().filter(is_salary)) {
-            let most = deposits.entry(k).or_default();
-            *most = n.max(*most);
-        }
-    }
+    let deposits = most_in_one_file(
+        banks
+            .iter()
+            .map(|bank| deposit_counts(bank.txns.iter().filter(is_salary))),
+    );
     // Every key of `left`, as often as `right` lacks it.
     let unmatched = |left: &BTreeMap<Key, usize>, right: &BTreeMap<Key, usize>| -> Vec<Key> {
         left.iter()
@@ -380,13 +412,31 @@ pub fn prepare_import(
         .filter(|(opened, item)| *opened || item.files > 0 || !item.problems.is_empty())
         .map(|(_, item)| item)
         .collect();
+    let (files, transfers) = new_rows(files, &ledger);
     Ok(Prepared {
-        files: without_duplicates(files, &ledger),
+        files,
         unrecognized,
         errors,
         accounts: ledger.opens.iter().map(|o| o.account.clone()).collect(),
+        transfers,
         checklist,
     })
+}
+
+/// The files in the same order, with only their new rows, transfers joined.
+fn new_rows(files: Vec<(String, Extracted)>, ledger: &Ledger) -> (Vec<ImportFile>, Vec<Transfer>) {
+    let used = most_in_one_file(files.iter().map(|(_, ex)| deposit_counts(ex.txns.iter())));
+    let files = without_duplicates(files, ledger);
+    let files = without_picked_transfers(files, &used, ledger);
+    let (files, transfers) = join_pairs(files);
+    let files = files
+        .into_iter()
+        .map(|f| ImportFile {
+            needs_account: f.txns.iter().map(|t| !t.is_balanced()).collect(),
+            ..f
+        })
+        .collect();
+    (files, transfers)
 }
 
 /// The files in the same order, with only what the ledger and the files before
@@ -430,7 +480,7 @@ fn without_duplicates(files: Vec<(String, Extracted)>, ledger: &Ledger) -> Vec<I
                 path,
                 account: ex.account,
                 importer: ex.importer,
-                needs_account: txns.iter().map(|t| !t.is_balanced()).collect(),
+                needs_account: vec![],
                 txns,
                 duplicates,
                 balances: ex
@@ -456,13 +506,312 @@ fn without_duplicates(files: Vec<(String, Extracted)>, ledger: &Ledger) -> Vec<I
     out.into_iter().map(|(_, file)| file).collect()
 }
 
+/// A row that can be one side of a transfer: incomplete, in one currency, on
+/// an asset or liability account.
+struct Side {
+    /// (file, row)
+    position: (usize, usize),
+    date: NaiveDate,
+    account: String,
+    /// What its postings add up to, fees included: what the other side is missing.
+    moved: Amount,
+    /// The counter-account picked by hand.
+    picked: Option<String>,
+}
+
+/// Assets and liabilities: accounts money is transferred between.
+fn holds_money(account: &str) -> bool {
+    account.starts_with("Assets:") || account.starts_with("Liabilities:")
+}
+
+/// `t` without the elided leg that picking a counter-account adds, and that account.
+fn split_picked(t: &Txn) -> (Txn, Option<String>) {
+    match t.postings.split_last() {
+        Some((last, others)) if last.amount.is_none() => (
+            Txn {
+                postings: others.to_vec(),
+                ..t.clone()
+            },
+            Some(last.account.clone()),
+        ),
+        _ => (t.clone(), None),
+    }
+}
+
+/// In file then row order.
+fn sides(files: &[ImportFile]) -> Vec<Side> {
+    let side = |file: usize, row: usize, account: &str, t: &Txn| {
+        let (t, picked) = split_picked(t);
+        let missing = inferred(&t, &Posting::new(account, None))?.amount?;
+        (!t.is_balanced()).then(|| Side {
+            position: (file, row),
+            date: t.date,
+            account: account.to_string(),
+            moved: Amount::new(-missing.number, &missing.currency),
+            picked,
+        })
+    };
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| holds_money(&f.account))
+        .flat_map(|(file, f)| {
+            let rows = f.txns.iter().enumerate();
+            rows.filter_map(move |(row, t)| side(file, row, &f.account, t))
+        })
+        .collect()
+}
+
+/// How many days apart two dates of one transfer are; None when too far.
+fn transfer_days(a: NaiveDate, b: NaiveDate) -> Option<i64> {
+    Some((a - b).num_days().abs()).filter(|days| *days <= TRANSFER_DAYS)
+}
+
+/// How many days apart, when they can be the two sides of one transfer.
+fn pair_days(a: &Side, b: &Side) -> Option<i64> {
+    let matches = a.account != b.account
+        && a.moved.currency == b.moved.currency
+        && a.moved.number == -b.moved.number;
+    transfer_days(a.date, b.date).filter(|_| matches)
+}
+
+/// Two indexes that can go together, after how many days apart they are.
+type Candidate = (i64, usize, usize);
+
+/// One to one, closest dates first, then in index order. `is_clear` sees the
+/// candidates still free and can refuse one.
+fn closest_first(
+    mut candidates: Vec<Candidate>,
+    is_clear: impl Fn(&Candidate, &[Candidate]) -> bool,
+) -> Vec<(usize, usize)> {
+    candidates.sort();
+    let mut free = candidates.clone();
+    let mut pairs = vec![];
+    for candidate @ (_, a, b) in &candidates {
+        if free.contains(candidate) && is_clear(candidate, &free) {
+            free.retain(|(_, c, d)| ![a, b].contains(&c) && ![a, b].contains(&d));
+            pairs.push((*a, *b));
+        }
+    }
+    pairs
+}
+
+/// Every two sides that match and are `allowed` to be joined.
+fn candidates(sides: &[Side], allowed: impl Fn(&Side, &Side) -> bool) -> Vec<Candidate> {
+    let allowed = &allowed;
+    sides
+        .iter()
+        .enumerate()
+        .flat_map(|(a, first)| {
+            let others = sides.iter().enumerate().skip(a + 1);
+            others
+                .filter(move |(_, second)| allowed(first, second))
+                .filter_map(move |(b, second)| Some((pair_days(first, second)?, a, b)))
+        })
+        .collect()
+}
+
+/// `change` applied to every row, by (file, row); None removes it.
+fn change_rows(
+    files: Vec<ImportFile>,
+    change: impl Fn((usize, usize), Txn) -> Option<Txn>,
+) -> Vec<ImportFile> {
+    files
+        .into_iter()
+        .enumerate()
+        .map(|(file, f)| ImportFile {
+            txns: f
+                .txns
+                .into_iter()
+                .enumerate()
+                .filter_map(|(row, t)| change((file, row), t))
+                .collect(),
+            ..f
+        })
+        .collect()
+}
+
+/// Without the rows that are the other side of a transfer whose account was
+/// picked by hand in an earlier import. `used`: the rows of the files, which
+/// exact dedup matched with the ledger first.
+fn without_picked_transfers(
+    files: Vec<ImportFile>,
+    used: &BTreeMap<Key, usize>,
+    ledger: &Ledger,
+) -> Vec<ImportFile> {
+    let has_importer = |account: &str| {
+        let mut opens = ledger.opens.iter();
+        opens.any(|o| o.account == account && o.meta.contains_key("importer"))
+    };
+    let mut free = counts(&ledger.txns);
+    for (k, n) in used {
+        if let Some(left) = free.get_mut(k) {
+            *left = left.saturating_sub(*n);
+        }
+    }
+    let legs: Vec<Key> = ledger
+        .txns
+        .iter()
+        .filter(|t| !t.meta.contains_key(TRANSFER_DATE))
+        .filter_map(|t| Some((t, t.postings.split_first()?)))
+        .filter(|(_, (first, _))| holds_money(&first.account) && has_importer(&first.account))
+        .flat_map(|(t, (first, others))| {
+            let others = others.iter().filter(|p| p.account != first.account);
+            others.filter_map(|p| posting_key(t, p))
+        })
+        .filter(|k| match free.get_mut(k) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        })
+        .collect();
+
+    let sides = sides(&files);
+    let (legs, side_count) = (&legs, sides.len());
+    let candidates = sides
+        .iter()
+        .enumerate()
+        .filter(|(_, side)| side.picked.is_none())
+        .filter_map(|(index, side)| {
+            let (file, row) = side.position;
+            Some((
+                index,
+                key(files[file].txns[row].postings.first()?, side.date)?,
+            ))
+        })
+        .flat_map(|(index, (account, date, number, currency))| {
+            legs.iter().enumerate().filter_map(move |(leg, k)| {
+                let same = (&k.0, &k.2, &k.3) == (&account, &number, &currency);
+                let days = transfer_days(date, k.1).filter(|_| same)?;
+                // Legs are numbered after the sides, so the two never mix.
+                Some((days, index, side_count + leg))
+            })
+        })
+        .collect();
+    let hidden: HashSet<(usize, usize)> = closest_first(candidates, |_, _| true)
+        .into_iter()
+        .map(|(index, _)| sides[index].position)
+        .collect();
+    change_rows(files, |position, t| {
+        (!hidden.contains(&position)).then_some(t)
+    })
+    .into_iter()
+    .enumerate()
+    .map(|(file, f)| ImportFile {
+        duplicates: f.duplicates + hidden.iter().filter(|(of, _)| *of == file).count(),
+        ..f
+    })
+    .collect()
+}
+
+/// One transaction from the two sides of a transfer. It keeps the earlier
+/// date: the later one could fall after the earlier account's closing balance.
+fn merge(earlier: &Txn, later: &Txn) -> Txn {
+    let (earlier, _) = split_picked(earlier);
+    let (later, _) = split_picked(later);
+    let transfer_date = (TRANSFER_DATE.to_string(), later.date.to_string());
+    Txn {
+        // The last value of a key wins.
+        meta: later
+            .meta
+            .into_iter()
+            .chain(earlier.meta)
+            .chain([transfer_date])
+            .collect(),
+        postings: [earlier.postings, later.postings].concat(),
+        ..earlier
+    }
+}
+
+/// Joins each pair of `sides` into the earlier row, and removes the later one.
+fn join(
+    files: Vec<ImportFile>,
+    sides: &[Side],
+    pairs: Vec<(usize, usize)>,
+) -> (Vec<ImportFile>, Vec<Transfer>) {
+    let pairs: Vec<(&Side, &Side)> = pairs
+        .into_iter()
+        .map(|(a, b)| (&sides[a], &sides[b]))
+        .map(|(a, b)| if b.date < a.date { (b, a) } else { (a, b) })
+        .collect();
+    let row = |side: &Side| &files[side.position.0].txns[side.position.1];
+    let changed: HashMap<(usize, usize), Option<Txn>> = pairs
+        .iter()
+        .flat_map(|(earlier, later)| {
+            let merged = merge(row(earlier), row(later));
+            [(earlier.position, Some(merged)), (later.position, None)]
+        })
+        .collect();
+    let transfers = pairs
+        .iter()
+        .map(|(earlier, later)| {
+            let (from, to) = match earlier.moved.number.is_sign_negative() {
+                true => (earlier, later),
+                false => (later, earlier),
+            };
+            Transfer {
+                date: earlier.date,
+                later_date: later.date,
+                from: from.account.clone(),
+                to: to.account.clone(),
+                amount: to.moved.clone(),
+            }
+        })
+        .collect();
+    let files = change_rows(files, |position, t| match changed.get(&position) {
+        Some(change) => change.clone(),
+        None => Some(t),
+    });
+    (files, transfers)
+}
+
+/// Joins the transfers seen in two files. A row whose closest candidates are
+/// on different accounts is left for the user to settle.
+fn join_pairs(files: Vec<ImportFile>) -> (Vec<ImportFile>, Vec<Transfer>) {
+    let sides = sides(&files);
+    let unpicked = |a: &Side, b: &Side| a.picked.is_none() && b.picked.is_none();
+    let is_clear = |&(days, a, b): &Candidate, free: &[Candidate]| {
+        [(a, b), (b, a)].into_iter().all(|(side, other)| {
+            free.iter()
+                .filter_map(|&(d, c, e)| match side {
+                    _ if side == c => Some((d, e)),
+                    _ if side == e => Some((d, c)),
+                    _ => None,
+                })
+                .all(|(d, rival)| {
+                    d > days || (d == days && sides[rival].account == sides[other].account)
+                })
+        })
+    };
+    let pairs = closest_first(candidates(&sides, unpicked), is_clear);
+    join(files, &sides, pairs)
+}
+
+/// Joins the transfers left to the user, when both sides are in the import:
+/// first those picked on both rows, then on one with the other uncategorized.
+fn join_picked(files: Vec<ImportFile>) -> Vec<ImportFile> {
+    let picked = |a: &Side, b: &Side| a.picked.as_ref() == Some(&b.account);
+    let both = |a: &Side, b: &Side| picked(a, b) && picked(b, a);
+    let one = |a: &Side, b: &Side| {
+        (picked(a, b) && b.picked.is_none()) || (picked(b, a) && a.picked.is_none())
+    };
+    let join_allowed = |files: Vec<ImportFile>, allowed: &dyn Fn(&Side, &Side) -> bool| {
+        let sides = sides(&files);
+        let pairs = closest_first(candidates(&sides, allowed), |_, _| true);
+        join(files, &sides, pairs).0
+    };
+    join_allowed(join_allowed(files, &both), &one)
+}
+
 #[tauri::command]
 pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committed, String> {
     let project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
     let ledger = ledger::load(&main);
     crate::accounts::writable(&ledger)?;
-    let notes = commit(&main, &ledger, &files).map_err(|e| e.to_string())?;
+    let notes = commit(&main, &ledger, &join_picked(files)).map_err(|e| e.to_string())?;
     Ok(Committed {
         ledger: ledger::load(&main),
         notes,
@@ -901,7 +1250,8 @@ mod tests {
         ("desjardins-2026-03.pdf", 2, 0),
         ("scotia-visa.csv", 5, 0),
         ("scotia-visa-overlap.csv", 3, 3),
-        ("statement_12345678_CAD_2026-03-01_2026-03-31.csv", 4, 0),
+        // Its 300 deposit is joined with the chequing withdrawal.
+        ("statement_12345678_CAD_2026-03-01_2026-03-31.csv", 3, 0),
         (
             "TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-01.csv",
             5,
@@ -954,6 +1304,14 @@ mod tests {
         let prepared = drop_files(&project, MARCH.map(|(name, ..)| name));
         assert_eq!(rows(&prepared), MARCH);
         assert!(prepared.unrecognized.is_empty() && prepared.errors.is_empty());
+        let joined = Transfer {
+            date: d(3, 2),
+            later_date: d(3, 2),
+            from: CHEQUING.into(),
+            to: WISE.into(),
+            amount: cad(30000),
+        };
+        assert_eq!(prepared.transfers, [joined]);
         // Not the account opened in April.
         assert_eq!(prepared.checklist.len(), 6);
         assert!(
@@ -986,7 +1344,7 @@ mod tests {
             .unwrap()
             .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
-        assert_eq!((ledger.txns.len(), ledger.prices.len()), (27, 1));
+        assert_eq!((ledger.txns.len(), ledger.prices.len()), (26, 1));
         let again = drop_files(&project, names);
         assert!(
             again
@@ -1152,5 +1510,237 @@ mod tests {
             let (kept, hidden) = dedup(&mut seen, fixture(overlap));
             assert_eq!((kept.len(), hidden), (1, 2), "{overlap}");
         }
+    }
+
+    const CHEQUING: &str = "Assets:Scotia:Chequing";
+    const VISA: &str = "Liabilities:Scotia:Visa";
+    const WISE: &str = "Assets:Wise:CAD";
+
+    fn cad(cents: i64) -> Amount {
+        Amount::new(Decimal::new(cents, 2), "CAD")
+    }
+
+    /// A temporary project whose files are given as rows.
+    struct Books {
+        dir: tempfile::TempDir,
+        project: String,
+    }
+
+    impl Books {
+        fn new() -> Self {
+            let (dir, project) = march_project();
+            Books { dir, project }
+        }
+
+        fn ledger(&self) -> Ledger {
+            ledger::load(&self.dir.path().join("ledger.beancount"))
+        }
+
+        /// One file per account, with its (date, cents) rows.
+        fn prepare(&self, files: &[(&str, &[(NaiveDate, i64)])]) -> (Vec<ImportFile>, usize) {
+            let row = |account: &str, date, cents| Txn {
+                postings: vec![Posting::new(account, Some(cad(cents)))],
+                ..txn(date, cents, 2)
+            };
+            let extracted = files.iter().map(|(account, rows)| {
+                let rows = rows.iter().map(|(date, cents)| row(account, *date, *cents));
+                (*account, rows.collect())
+            });
+            self.prepare_txns(extracted.collect())
+        }
+
+        fn prepare_txns(&self, files: Vec<(&str, Vec<Txn>)>) -> (Vec<ImportFile>, usize) {
+            let extracted = files.into_iter().map(|(account, txns)| {
+                let path = self.dir.path().join(account.replace(':', "-"));
+                std::fs::write(&path, "x").unwrap();
+                let extracted = Extracted {
+                    account: account.into(),
+                    importer: "test".into(),
+                    txns,
+                    balances: vec![],
+                    prices: vec![],
+                    latest: d(3, 31),
+                };
+                (path.to_string_lossy().into(), extracted)
+            });
+            let (files, transfers) = new_rows(extracted.collect(), &self.ledger());
+            (files, transfers.len())
+        }
+
+        fn commit(&self, files: Vec<ImportFile>) -> Ledger {
+            let ledger = commit_import(self.project.clone(), files).unwrap().ledger;
+            assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+            ledger
+        }
+    }
+
+    /// New rows of each file.
+    fn left(files: &[ImportFile]) -> Vec<usize> {
+        files.iter().map(|f| f.txns.len()).collect()
+    }
+
+    /// The row with `account` picked, as the categorize page does it.
+    fn pick(files: &mut [ImportFile], file: usize, row: usize, account: &str) {
+        let postings = &mut files[file].txns[row].postings;
+        postings.push(Posting::new(account, None));
+    }
+
+    #[test]
+    fn transfers_pair_within_three_days() {
+        let books = Books::new();
+        let pairs = |visa_day, cents| {
+            let visa = [(d(3, visa_day), cents)];
+            let files = [(CHEQUING, &[(d(3, 10), -5000)][..]), (VISA, &visa[..])];
+            books.prepare(&files).1
+        };
+        assert_eq!(
+            [10, 13, 7, 14, 6].map(|day| pairs(day, 5000)),
+            [1, 1, 1, 0, 0]
+        );
+        assert_eq!((pairs(10, 5001), pairs(10, -5000)), (0, 0));
+        let zero = [(d(3, 10), 0)];
+        assert_eq!(books.prepare(&[(CHEQUING, &zero), (VISA, &zero)]).1, 0);
+        let same_account = [(d(3, 10), 100), (d(3, 10), -100)];
+        assert_eq!(books.prepare(&[(CHEQUING, &same_account)]).1, 0);
+
+        let mut dollars = txn(d(3, 10), 5000, 2);
+        dollars.postings = vec![Posting::new(
+            VISA,
+            Some(Amount::new(Decimal::new(5000, 2), "USD")),
+        )];
+        let mut withdrawal = txn(d(3, 10), -5000, 2);
+        withdrawal.postings[0].account = CHEQUING.into();
+        let files = vec![(CHEQUING, vec![withdrawal]), (VISA, vec![dollars])];
+        assert_eq!(books.prepare_txns(files).1, 0);
+    }
+
+    #[test]
+    fn transfer_is_written_once_from_its_earlier_row() {
+        let books = Books::new();
+        let mut top_up = txn(d(3, 10), 20000, 2);
+        top_up.meta = BTreeMap::from([("wise-id".into(), "1".into())]);
+        top_up.postings = vec![
+            Posting::new(WISE, Some(cad(20000))),
+            Posting::new("Expenses:Fees", Some(cad(62))),
+        ];
+        let mut withdrawal = txn(d(3, 12), -20062, 2);
+        withdrawal.meta = BTreeMap::from([("wise-id".into(), "taken".into())]);
+        withdrawal.postings[0] = Posting::new(CHEQUING, Some(cad(-20062)));
+        let files = vec![(CHEQUING, vec![withdrawal]), (WISE, vec![top_up.clone()])];
+        let (prepared, transfers) = books.prepare_txns(files.clone());
+        assert_eq!((left(&prepared), transfers), (vec![0, 1], 1));
+        assert_eq!(prepared[1].needs_account, [false]);
+        let merged = &prepared[1].txns[0];
+        assert_eq!(
+            (merged.date, &merged.narration),
+            (d(3, 10), &top_up.narration)
+        );
+        assert_eq!(merged.meta["wise-id"], "1");
+        assert_eq!(merged.meta[TRANSFER_DATE], "2026-03-12");
+        assert_eq!(merged.postings.len(), 3);
+        assert_eq!(books.commit(prepared).txns.len(), 1);
+        // Both sides are found again, each on its own date.
+        let (again, transfers) = books.prepare_txns(files);
+        assert_eq!((left(&again), transfers), (vec![0, 0], 0));
+
+        // It is settled: an equal payment two days later is another one.
+        let (later, _) = books.prepare(&[(CHEQUING, &[(d(3, 12), -20062), (d(3, 14), -20062)])]);
+        assert_eq!(left(&later), [1]);
+        // Also in a file without the settled row.
+        let (later, _) = books.prepare(&[(CHEQUING, &[(d(3, 14), -20062)])]);
+        assert_eq!(left(&later), [1]);
+    }
+
+    #[test]
+    fn transfers_pair_one_to_one() {
+        let books = Books::new();
+        let twice = |cents| [(d(3, 10), cents), (d(3, 10), cents)];
+        let (files, transfers) = books.prepare(&[(CHEQUING, &twice(-700)), (VISA, &twice(700))]);
+        assert_eq!((left(&files), transfers), (vec![2, 0], 2));
+        // The closest withdrawal wins, whatever its place.
+        let withdrawals = [(d(3, 9), -700), (d(3, 10), -700)];
+        let (files, transfers) =
+            books.prepare(&[(CHEQUING, &withdrawals), (VISA, &[(d(3, 11), 700)])]);
+        assert_eq!((left(&files), transfers), (vec![2, 0], 1));
+        assert_eq!(files[0].needs_account, [true, false]);
+    }
+
+    #[test]
+    fn ambiguous_transfer_is_joined_once_picked() {
+        let rows: [(&str, &[(NaiveDate, i64)]); 3] = [
+            (CHEQUING, &[(d(3, 10), -700)]),
+            (VISA, &[(d(3, 11), 700)]),
+            (WISE, &[(d(3, 11), 700)]),
+        ];
+        // The (file, account) picks of the user.
+        let picks: [&[(usize, &str)]; 3] =
+            [&[(0, VISA)], &[(1, CHEQUING)], &[(0, VISA), (1, CHEQUING)]];
+        for picked in picks {
+            let books = Books::new();
+            let (mut files, transfers) = books.prepare(&rows);
+            assert_eq!((left(&files), transfers), (vec![1, 1, 1], 0));
+            for (file, account) in picked {
+                pick(&mut files, *file, 0, account);
+            }
+            let ledger = books.commit(files);
+            assert_eq!(ledger.txns.len(), 2, "{picked:?}");
+            assert_eq!(ledger.txns[0].meta[TRANSFER_DATE], "2026-03-11");
+            assert_eq!(left(&books.prepare(&rows).0), [0, 0, 0]);
+        }
+        // Picks on both rows win over an uncategorized row before them.
+        let books = Books::new();
+        let withdrawals = [(d(3, 10), -700), (d(3, 10), -700)];
+        let (mut files, _) = books.prepare(&[(CHEQUING, &withdrawals), rows[1], rows[2]]);
+        pick(&mut files, 0, 1, VISA);
+        pick(&mut files, 1, 0, CHEQUING);
+        let ledger = books.commit(files);
+        let on_visa = |t: &&Txn| t.postings.iter().any(|p| p.account == VISA);
+        assert_eq!(ledger.txns.iter().filter(on_visa).count(), 1);
+        // Given another category, the Visa row is no longer the other side.
+        let books = Books::new();
+        let (mut files, _) = books.prepare(&rows);
+        pick(&mut files, 0, 0, VISA);
+        pick(&mut files, 1, 0, SALARY);
+        assert_eq!(books.commit(files).txns.len(), 3);
+    }
+
+    #[test]
+    fn picked_transfer_hides_its_row_in_the_next_month() {
+        let books = Books::new();
+        let (mut files, _) = books.prepare(&[(CHEQUING, &[(d(3, 31), -700)]), (VISA, &[])]);
+        pick(&mut files, 0, 0, VISA);
+        books.commit(files);
+        let april: [(&str, &[(NaiveDate, i64)]); 1] = [(VISA, &[(d(4, 3), 700), (d(4, 2), 700)])];
+        let (files, _) = books.prepare(&april[..]);
+        assert_eq!((left(&files), files[0].duplicates), (vec![1], 1));
+        assert_eq!(files[0].txns[0].date, d(4, 3), "the closest is hidden");
+        books.commit(files);
+        let (files, _) = books.prepare(&april[..]);
+        assert_eq!((left(&files), files[0].duplicates), (vec![0], 2));
+
+        // A leg that a file already has exactly is not used a second time.
+        let march: [(&str, &[(NaiveDate, i64)]); 1] = [(VISA, &[(d(3, 31), 700), (d(3, 30), 700)])];
+        assert_eq!(left(&books.prepare(&march).0), [1]);
+        // An ordinary purchase never hides a later one.
+        let purchase = |day| [(d(4, day), -900)];
+        books.commit(books.prepare(&[(VISA, &purchase(10))]).0);
+        assert_eq!(left(&books.prepare(&[(VISA, &purchase(12))]).0), [1]);
+    }
+
+    #[test]
+    fn salary_deposit_is_not_a_transfer() {
+        let (_dir, project) = march_project();
+        let deposit = "Pay Date 2026-03-02.pdf";
+        let prepared = drop_files(&project, [deposit]);
+        let stub = prepared.files[0].txns[0].clone();
+        let books = Books::new();
+        let other = Txn {
+            postings: vec![Posting::new(VISA, Some(cad(-185000)))],
+            ..stub.clone()
+        };
+        let files = vec![(SALARY, vec![stub.clone()]), (VISA, vec![other])];
+        let (files, transfers) = books.prepare_txns(files);
+        assert_eq!(transfers, 0);
+        assert_eq!(files[0].txns, [stub]);
     }
 }
