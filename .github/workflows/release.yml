@@ -1,6 +1,6 @@
 name: Release
 
-# Bump version in src-tauri/Cargo.toml, commit, then: git tag v0.2.0 && git push origin v0.2.0
+# Bump version in src-tauri/Cargo.toml, add its notes to CHANGELOG.md, commit, then: git tag v0.2.0 && git push origin v0.2.0
 on:
   push:
     tags: ["v*"]
@@ -34,6 +34,17 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      - name: Read the release notes
+        id: notes
+        shell: bash
+        run: |
+          notes=$(bun run release-notes "${GITHUB_REF_NAME#v}")
+          {
+            echo "body<<END_OF_RELEASE_NOTES"
+            echo "$notes"
+            echo "END_OF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: swatinem/rust-cache@v2
@@ -57,7 +68,8 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Beanbook ${{ github.ref_name }}"
-          releaseBody: "Download the installer for your platform below."
+          # Also the "What's new" of the app's update dialog
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
           updaterJsonPreferNsis: true

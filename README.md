@@ -43,3 +43,11 @@ time. To run one alone:
 - `bun run format:check`: the same, but only reports, as CI does
 - `bun run lint`: clippy, where any warning is an error, as for releases
 - `bun run test`: cargo test (not `bun test`, which is Bun's own test runner)
+- `bun run test:scripts`: the tests of `scripts`
+
+## Release notes
+
+`CHANGELOG.md` has one `## <version>` section per release, newest first, with plain
+`- ` bullets. The section must be in the tagged commit: the release build puts it on
+the GitHub release and in the app's update dialog, and fails without it.
+`bun run release-notes <version>` prints it.

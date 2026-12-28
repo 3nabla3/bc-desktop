@@ -7,8 +7,13 @@ export async function checkForUpdate() {
   try {
     const update = await check();
     if (!update) return;
+    const available = `Beanbook ${update.version} is available (you have ${update.currentVersion}).`;
+    // The dialog shows plain text, not Markdown
+    const notes = update.body?.trim().replace(/^- /gm, "• ");
     const yes = await ask(
-      `Beanbook ${update.version} is available (you have ${update.currentVersion}). Install and restart now?`,
+      notes
+        ? `${available}\n\nWhat's new:\n${notes}\n\nInstall and restart now?`
+        : `${available} Install and restart now?`,
       {
         title: "Update available",
         kind: "info",
