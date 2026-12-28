@@ -46,6 +46,8 @@ export type ImportFile = {
   txns: Txn[];
   duplicates: number;
   needs_account: boolean[];
+  // Per txn: what its category dropdown offers, empty when it needs none.
+  accounts: string[][];
   balances: Balance[];
   prices: Price[];
   latest: string;
@@ -69,7 +71,6 @@ export type Prepared = {
   files: ImportFile[];
   unrecognized: string[];
   errors: string[];
-  accounts: string[];
   transfers: Transfer[];
   checklist: ChecklistItem[];
 };

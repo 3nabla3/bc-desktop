@@ -5,7 +5,7 @@ use crate::importers::Extracted;
 use crate::ledger::Ledger;
 use crate::model::{Amount, Balance, Open, Posting, Price, Txn};
 use crate::{importers, ledger, pdf, project};
-use chrono::{Datelike, Months, NaiveDate};
+use chrono::{Datelike, Months, NaiveDate, TimeDelta};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -25,6 +25,9 @@ pub struct ImportFile {
     /// Per txn: true when a counter-account is still to be picked (output only).
     #[serde(default)]
     pub needs_account: Vec<bool>,
+    /// Per txn: the counter-accounts to pick from, none when it needs none (output only).
+    #[serde(default)]
+    pub accounts: Vec<Vec<String>>,
     pub balances: Vec<Balance>,
     #[serde(default)]
     pub prices: Vec<Price>,
@@ -36,8 +39,6 @@ pub struct Prepared {
     pub files: Vec<ImportFile>,
     pub unrecognized: Vec<String>,
     pub errors: Vec<String>,
-    /// Open account names, for the category dropdown.
-    pub accounts: Vec<String>,
     /// Transfers whose two sides were joined into one transaction.
     pub transfers: Vec<Transfer>,
     pub checklist: Vec<ChecklistItem>,
@@ -417,26 +418,19 @@ pub fn prepare_import(
         files,
         unrecognized,
         errors,
-        accounts: ledger.opens.iter().map(|o| o.account.clone()).collect(),
         transfers,
         checklist,
     })
 }
 
-/// The files in the same order, with only their new rows, transfers joined.
+/// The files in the same order, with only their new rows, transfers joined,
+/// and the accounts to pick from for the rows still incomplete.
 fn new_rows(files: Vec<(String, Extracted)>, ledger: &Ledger) -> (Vec<ImportFile>, Vec<Transfer>) {
     let used = most_in_one_file(files.iter().map(|(_, ex)| deposit_counts(ex.txns.iter())));
     let files = without_duplicates(files, ledger);
     let files = without_picked_transfers(files, &used, ledger);
     let (files, transfers) = join_pairs(files);
-    let files = files
-        .into_iter()
-        .map(|f| ImportFile {
-            needs_account: f.txns.iter().map(|t| !t.is_balanced()).collect(),
-            ..f
-        })
-        .collect();
-    (files, transfers)
+    (with_accounts(files, ledger), transfers)
 }
 
 /// The files in the same order, with only what the ledger and the files before
@@ -481,6 +475,7 @@ fn without_duplicates(files: Vec<(String, Extracted)>, ledger: &Ledger) -> Vec<I
                 account: ex.account,
                 importer: ex.importer,
                 needs_account: vec![],
+                accounts: vec![],
                 txns,
                 duplicates,
                 balances: ex
@@ -805,6 +800,80 @@ fn join_picked(files: Vec<ImportFile>) -> Vec<ImportFile> {
     join_allowed(join_allowed(files, &both), &one)
 }
 
+/// Sets `needs_account` and `accounts`. An account with an importer is only
+/// offered when a statement can't settle the row.
+fn with_accounts(files: Vec<ImportFile>, ledger: &Ledger) -> Vec<ImportFile> {
+    let sides = sides(&files);
+    let with_file: HashSet<String> = files.iter().map(|f| f.account.clone()).collect();
+    // Accounts named in an importer's fields: that importer posts to them.
+    let in_fields: HashSet<&str> = ledger
+        .opens
+        .iter()
+        .filter(|o| o.meta.contains_key("importer"))
+        .flat_map(|o| o.meta.values().map(|value| value.trim()))
+        .collect();
+    let choices = |position: (usize, usize), own: &str, t: &Txn| -> Vec<String> {
+        let currency = t
+            .postings
+            .first()
+            .and_then(|p| Some(&p.amount.as_ref()?.currency));
+        // Its other side can be in the statement of another month.
+        let near_month_end = [-TRANSFER_DAYS, TRANSFER_DAYS]
+            .into_iter()
+            .any(|days| (t.date + TimeDelta::days(days)).month() != t.date.month());
+        let rivals: Vec<&str> = sides
+            .iter()
+            .find(|side| side.position == position)
+            .into_iter()
+            .flat_map(|side| {
+                sides
+                    .iter()
+                    .filter(|other| pair_days(side, other).is_some())
+            })
+            .map(|other| other.account.as_str())
+            .collect();
+        let is_offered = |o: &&Open| {
+            let account = o.account.as_str();
+            if account == own {
+                return false;
+            }
+            if !holds_money(account) {
+                return !account.starts_with("Equity:");
+            }
+            let takes_currency =
+                o.currencies.is_empty() || currency.is_some_and(|c| o.currencies.contains(c));
+            takes_currency
+                && match o.meta.contains_key("importer") {
+                    true => {
+                        near_month_end || !with_file.contains(account) || rivals.contains(&account)
+                    }
+                    false => !in_fields.contains(account),
+                }
+        };
+        let offered = ledger.opens.iter().filter(is_offered);
+        offered.map(|o| o.account.clone()).collect()
+    };
+    files
+        .into_iter()
+        .enumerate()
+        .map(|(file, f)| {
+            let needs_account: Vec<bool> = f.txns.iter().map(|t| !t.is_balanced()).collect();
+            let rows = f.txns.iter().zip(&needs_account).enumerate();
+            let accounts = rows
+                .map(|(row, (t, needs))| match needs {
+                    true => choices((file, row), &f.account, t),
+                    false => vec![],
+                })
+                .collect();
+            ImportFile {
+                needs_account,
+                accounts,
+                ..f
+            }
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committed, String> {
     let project = project::load(Path::new(&project))?;
@@ -999,6 +1068,7 @@ mod tests {
             txns,
             duplicates: 0,
             needs_account: vec![],
+            accounts: vec![],
             balances: vec![Balance {
                 date: d(2, 11),
                 account: "Assets:Bank".into(),
@@ -1515,6 +1585,7 @@ mod tests {
     const CHEQUING: &str = "Assets:Scotia:Chequing";
     const VISA: &str = "Liabilities:Scotia:Visa";
     const WISE: &str = "Assets:Wise:CAD";
+    const TFSA: &str = "Assets:WS:TFSA:Cash";
 
     fn cad(cents: i64) -> Amount {
         Amount::new(Decimal::new(cents, 2), "CAD")
@@ -1581,6 +1652,8 @@ mod tests {
 
     /// The row with `account` picked, as the categorize page does it.
     fn pick(files: &mut [ImportFile], file: usize, row: usize, account: &str) {
+        let choices = &files[file].accounts[row];
+        assert!(choices.iter().any(|a| a == account), "{choices:?}");
         let postings = &mut files[file].txns[row].postings;
         postings.push(Posting::new(account, None));
     }
@@ -1630,6 +1703,7 @@ mod tests {
         let (prepared, transfers) = books.prepare_txns(files.clone());
         assert_eq!((left(&prepared), transfers), (vec![0, 1], 1));
         assert_eq!(prepared[1].needs_account, [false]);
+        assert_eq!(prepared[1].accounts, [Vec::<String>::new()]);
         let merged = &prepared[1].txns[0];
         assert_eq!(
             (merged.date, &merged.narration),
@@ -1663,6 +1737,8 @@ mod tests {
             books.prepare(&[(CHEQUING, &withdrawals), (VISA, &[(d(3, 11), 700)])]);
         assert_eq!((left(&files), transfers), (vec![2, 0], 1));
         assert_eq!(files[0].needs_account, [true, false]);
+        // Visa has a file, and no row left to match.
+        assert!(!files[0].accounts[0].contains(&VISA.to_string()));
     }
 
     #[test]
@@ -1679,6 +1755,8 @@ mod tests {
             let books = Books::new();
             let (mut files, transfers) = books.prepare(&rows);
             assert_eq!((left(&files), transfers), (vec![1, 1, 1], 0));
+            assert!(files[0].accounts[0].contains(&WISE.to_string()));
+            assert!(!files[1].accounts[0].contains(&WISE.to_string()));
             for (file, account) in picked {
                 pick(&mut files, *file, 0, account);
             }
@@ -1742,5 +1820,34 @@ mod tests {
         let (files, transfers) = books.prepare_txns(files);
         assert_eq!(transfers, 0);
         assert_eq!(files[0].txns, [stub]);
+    }
+
+    #[test]
+    fn dropdown_offers_what_statements_cannot_settle() {
+        let books = Books::new();
+        let more = "\n2026-01-01 open Assets:Cash\n\
+                    2026-01-01 open Assets:Dollars  USD\n\
+                    2026-01-01 open Assets:Desjardins:GRSP:Cash  CAD\n\
+                    2026-01-01 open Equity:Opening\n\
+                    2026-01-01 open Expenses:Food\n";
+        ledger::append(&books.dir.path().join("accounts.beancount"), more).unwrap();
+        let days = [3, 4, 28, 29].map(|day| (d(3, day), -900));
+        let (files, _) = books.prepare(&[(CHEQUING, &days), (VISA, &[])]);
+        let always = [SALARY, "Assets:Cash", "Expenses:Food"];
+        let sorted = |accounts: &[&str]| {
+            let mut accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
+            accounts.sort();
+            accounts
+        };
+        let offered = |row: usize| {
+            let accounts: Vec<&str> = files[0].accounts[row].iter().map(|a| a.as_str()).collect();
+            sorted(&accounts)
+        };
+        // Accounts with an importer but no file in this import.
+        let no_file = [WISE, TFSA, "Assets:Later"];
+        let inside = sorted(&[&always[..], &no_file].concat());
+        let near_end = sorted(&[&always[..], &no_file, &[VISA]].concat());
+        assert_eq!((offered(1), offered(2)), (inside.clone(), inside));
+        assert_eq!((offered(0), offered(3)), (near_end.clone(), near_end));
     }
 }
