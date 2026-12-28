@@ -88,7 +88,7 @@ pub fn extract(
                 Amount::new(num("Exchange To Amount")?, to).to_string(),
             );
         }
-        if !fees.is_zero() && !(top_up && fees_account.is_some()) {
+        if !fees.is_zero() && (!top_up || fees_account.is_none()) {
             meta.insert("fee".into(), Amount::new(fees, currency).to_string());
         }
 

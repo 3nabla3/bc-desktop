@@ -319,7 +319,7 @@ mod tests {
         .unwrap();
         let before = open("2026-01-01", &["CAD", "USD"], &[]);
         // The indented line after the blank one isn't the open's metadata.
-        assert_eq!(ledger::load(&main).opens, [before.clone()]);
+        assert_eq!(ledger::load(&main).opens, std::slice::from_ref(&before));
         update(&main, &before, &open("2025-01-01", &["CAD", "USD"], &[])).unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
