@@ -569,7 +569,7 @@ mod tests {
         };
         let fixture = |name: &str| {
             let text = std::fs::read_to_string(format!("tests/fixtures/{name}")).unwrap();
-            importers::extract(name, &text, &open, &[open.clone()])
+            importers::extract(name, &text, &open, std::slice::from_ref(&open))
                 .unwrap()
                 .txns
         };
