@@ -183,6 +183,7 @@ pub fn extract(
             account: open.account.clone(),
             amount: Amount::new(balance, &currency),
         }],
+        prices: vec![],
         latest: latest.unwrap_or(date),
     })
 }
@@ -295,6 +296,7 @@ mod tests {
                         total: true
                     }),
                     price: amt("30.12", "CAD"),
+                    price_total: false,
                 },
             ]
         );

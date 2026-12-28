@@ -49,7 +49,13 @@ export default function CategorizeView(props: {
               ...t,
               postings: [
                 ...t.postings,
-                { account: acc, amount: null, cost: null, price: null },
+                {
+                  account: acc,
+                  amount: null,
+                  cost: null,
+                  price: null,
+                  price_total: false,
+                },
               ],
             }
           : t;

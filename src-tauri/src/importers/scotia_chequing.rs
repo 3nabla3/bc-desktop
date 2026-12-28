@@ -75,6 +75,7 @@ pub fn extract(
             account: open.account.clone(),
             amount: Amount::new(balance, currency),
         }],
+        prices: vec![],
         latest,
     })
 }

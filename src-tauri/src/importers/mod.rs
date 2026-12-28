@@ -1,7 +1,7 @@
 //! CSV importers. Each one is matched to an account by the `importer:`
 //! metadata on its `open` directive.
 
-use crate::model::{Balance, Open, Txn};
+use crate::model::{Balance, Open, Price, Txn};
 use chrono::NaiveDate;
 
 mod scotia_chequing;
@@ -21,6 +21,7 @@ pub struct Extracted {
     pub txns: Vec<Txn>,
     /// One per balance-column file, dated the day after its latest row.
     pub balances: Vec<Balance>,
+    pub prices: Vec<Price>,
     /// Date of the latest row, used to name the archived copy.
     pub latest: NaiveDate,
 }
