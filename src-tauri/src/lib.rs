@@ -41,6 +41,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scaffold::create_project,
+            scaffold::project_folder,
             scaffold::importer_fields,
             lifecycle::open_project,
             lifecycle::startup_project,

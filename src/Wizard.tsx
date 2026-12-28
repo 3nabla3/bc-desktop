@@ -44,7 +44,8 @@ export default function Wizard(props: {
   onCreated: (project: string) => void;
   onCancel: () => void;
 }) {
-  const [folder, setFolder] = useState("");
+  const [parent, setParent] = useState("");
+  const [projectFolder, setProjectFolder] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [currency, setCurrency] = useState("CAD");
   const [startDate, setStartDate] = useState(
@@ -67,6 +68,17 @@ export default function Wizard(props: {
     invoke<[string, string[]][]>("importer_fields").then(setImporters);
   }, []);
 
+  useEffect(() => {
+    let current = true;
+    if (parent)
+      invoke<string | null>("project_folder", { parent, title }).then(
+        (path) => current && setProjectFolder(path),
+      );
+    return () => {
+      current = false;
+    };
+  }, [parent, title]);
+
   const fieldsOf = (importer: string) =>
     importers.find(([n]) => n === importer)?.[1] ?? [];
   const setRow = (i: number, r: Partial<Row>) =>
@@ -76,7 +88,7 @@ export default function Wizard(props: {
 
   async function pickFolder() {
     const dir = await open({ directory: true });
-    if (typeof dir === "string") setFolder(dir);
+    if (typeof dir === "string") setParent(dir);
   }
 
   async function create(e: React.FormEvent) {
@@ -108,7 +120,7 @@ export default function Wizard(props: {
       }));
     try {
       const file = await invoke<string>("create_project", {
-        folder,
+        parent,
         title,
         currency,
         startDate,
@@ -127,13 +139,17 @@ export default function Wizard(props: {
       <h2 className="h4 mb-3">New project</h2>
 
       <Card className="mb-3">
-        <Card.Header>1. Folder</Card.Header>
+        <Card.Header>1. Parent folder</Card.Header>
         <Card.Body>
           <Button variant="outline-primary" onClick={pickFolder}>
             Choose folder
           </Button>{" "}
-          {folder || "(none)"}
-          <Form.Text as="div">Must be empty or new.</Form.Text>
+          {parent || "(none)"}
+          {projectFolder && (
+            <Form.Text as="div" className="text-break">
+              The project will be created in {projectFolder}
+            </Form.Text>
+          )}
         </Card.Body>
       </Card>
 
@@ -352,7 +368,7 @@ export default function Wizard(props: {
 
       {error && <Alert variant="danger">{error}</Alert>}
       <Stack direction="horizontal" gap={2}>
-        <Button type="submit" disabled={!folder}>
+        <Button type="submit" disabled={!parent}>
           Create project
         </Button>
         <Button variant="secondary" onClick={props.onCancel}>
