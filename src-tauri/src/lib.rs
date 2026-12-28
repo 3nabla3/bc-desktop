@@ -6,6 +6,7 @@ mod importers;
 mod ledger;
 mod lifecycle;
 mod model;
+mod pdf;
 mod project;
 mod scaffold;
 mod terminal;
