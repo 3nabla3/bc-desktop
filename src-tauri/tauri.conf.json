@@ -48,7 +48,7 @@
       "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4QkZCMUNDNTk5MzlBQ0YKUldUUG1wTlp6TEcvR0JUbUJCZHcvdlVhNXFVQWhKOStHSTBpQ3hvM1FURlkrdWdnWWdwN3FuNHoK",
       "endpoints": [
-        "https://github.com/3nabla3/bc-desktop/releases/latest/download/latest.json"
+        "https://github.com/3nabla3/beanbook/releases/latest/download/latest.json"
       ]
     }
   }
