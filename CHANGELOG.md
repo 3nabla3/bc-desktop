@@ -4,3 +4,37 @@
 
 - See what's new before you install an update
 - New projects only ask for your main currency
+
+## 0.4.0
+
+- Import a whole month at once, with a checklist of the files still missing
+- Import ADP Canada pay stubs from PDF
+- Import Desjardins group retirement statements from PDF
+- Pay stubs are matched with their bank deposits
+
+## 0.3.0
+
+- The app is now called Beanbook, with a new icon
+- Reopen recent projects from the start screen
+- New projects get their own folder inside the one you pick
+
+## 0.2.0
+
+- Open your reports in Fava, which the app installs for you
+- Open the project folder or a terminal from the dashboard
+
+## 0.1.2
+
+- Create a project with your accounts and categories
+- Import CSV files from Scotiabank, Wise and Wealthsimple, skipping duplicates
+- Categorize new transactions one at a time
+- Add and edit accounts
+- Your last project reopens when the app starts
+
+## 0.1.1
+
+- See the app version in the bottom-left corner
+
+## 0.1.0
+
+- First release, with automatic update checks
