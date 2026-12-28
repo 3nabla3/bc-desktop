@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- Transfers between your accounts, such as credit card payments, are matched on import
+- See the matched transfers before you import
+- The category list only shows accounts that make sense for each transaction
+
 ## 0.4.1
 
 - See what's new before you install an update
