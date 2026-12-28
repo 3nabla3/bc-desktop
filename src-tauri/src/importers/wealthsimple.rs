@@ -1,4 +1,4 @@
-use super::Extracted;
+use super::{Extracted, field};
 use crate::model::{Amount, Balance, Cost, Open, Posting, Txn};
 use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
@@ -84,15 +84,10 @@ pub fn extract(
     if !identify(file_name, content, open) {
         return Err("not a Wealthsimple statement for this account".into());
     }
-    let meta_of = |k: &str| {
-        open.meta
-            .get(k)
-            .ok_or(format!("account has no {k} metadata"))
-    };
     let (dividends, lending, gains) = (
-        meta_of("dividends")?,
-        meta_of("stock-lending")?,
-        meta_of("capital-gains")?,
+        field(open, "dividends")?,
+        field(open, "stock-lending")?,
+        field(open, "capital-gains")?,
     );
     // Securities live next to the cash account: Assets:WS:TFSA:Cash -> Assets:WS:TFSA:<SYMBOL>.
     let parent = open
@@ -183,6 +178,7 @@ pub fn extract(
             account: open.account.clone(),
             amount: Amount::new(balance, &currency),
         }],
+        prices: vec![],
         latest: latest.unwrap_or(date),
     })
 }
@@ -295,6 +291,7 @@ mod tests {
                         total: true
                     }),
                     price: amt("30.12", "CAD"),
+                    price_total: false,
                 },
             ]
         );

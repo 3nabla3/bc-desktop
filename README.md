@@ -1,8 +1,20 @@
 # Beanbook
 
 A desktop app for [Beancount](https://beancount.github.io/) ledgers. It creates
-projects, imports bank statements, manages accounts, and opens the ledger's
-reports in Fava.
+projects, imports statements, manages accounts, and opens the ledger's reports in
+Fava.
+
+## Importing
+
+Imports are monthly: pick a month and drop its files. Nothing is written until every
+account with an importer has its file, or is ticked "No file this month".
+
+- CSV: Scotiabank chequing and Visa, Wise, Wealthsimple
+- PDF, in French: ADP Canada pay stubs ("Bulletin de paie") and Desjardins group
+  retirement statements ("Votre relevé")
+
+The PDFs in `src-tauri/tests/fixtures` hold invented data. To write them again, run
+`cargo run --example make_pdf_fixtures` in `src-tauri`.
 
 ## Bundled uv
 

@@ -216,6 +216,7 @@ function OpenProject(props: ProjectViewProps) {
 
       <ImportView
         project={props.project}
+        ledger={ledger}
         onImport={setImporting}
         onCommitted={committed}
       />

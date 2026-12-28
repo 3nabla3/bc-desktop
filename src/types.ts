@@ -8,6 +8,8 @@ export type Posting = {
   amount: Amount | null;
   cost: Cost | null;
   price: Amount | null;
+  // `@@`: `price` is for all the units.
+  price_total: boolean;
 };
 export type Txn = {
   date: string;
@@ -24,6 +26,7 @@ export type Open = {
   meta: Record<string, string>;
 };
 export type Balance = { date: string; account: string; amount: Amount };
+export type Price = { date: string; currency: string; amount: Amount };
 export type Ledger = {
   title: string | null;
   operating_currencies: string[];
@@ -31,6 +34,7 @@ export type Ledger = {
   opens: Open[];
   txns: Txn[];
   balances: Balance[];
+  prices: Price[];
   errors: string[];
 };
 
@@ -43,13 +47,22 @@ export type ImportFile = {
   duplicates: number;
   needs_account: boolean[];
   balances: Balance[];
+  prices: Price[];
   latest: string;
+};
+// One per account with an importer. Nothing is written while one has problems.
+export type ChecklistItem = {
+  account: string;
+  importer: string;
+  files: number;
+  problems: string[];
 };
 export type Prepared = {
   files: ImportFile[];
   unrecognized: string[];
   errors: string[];
   accounts: string[];
+  checklist: ChecklistItem[];
 };
 export type Committed = { ledger: Ledger; notes: string[] };
 

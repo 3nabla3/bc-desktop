@@ -66,6 +66,7 @@ pub fn extract(
         importer: "scotia-visa".into(),
         txns,
         balances: vec![],
+        prices: vec![],
         latest: latest.ok_or("no rows")?,
     })
 }

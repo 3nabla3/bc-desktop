@@ -140,6 +140,7 @@ pub fn extract(
         importer: "wise".into(),
         txns,
         balances,
+        prices: vec![],
         // An empty statement is dated by the end of its period.
         latest: last.map_or(end, |(_, d, _)| d),
     })

@@ -35,6 +35,9 @@ pub struct Posting {
     pub cost: Option<Cost>,
     /// Per-unit price: `@ price`.
     pub price: Option<Amount>,
+    /// `price` is for all the units: `@@ price`.
+    #[serde(default)]
+    pub price_total: bool,
 }
 
 impl Posting {
@@ -44,6 +47,7 @@ impl Posting {
             amount,
             cost: None,
             price: None,
+            price_total: false,
         }
     }
 }
@@ -85,6 +89,14 @@ pub struct Balance {
     pub amount: Amount,
 }
 
+/// A `price` directive: what one `currency` is worth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Price {
+    pub date: NaiveDate,
+    pub currency: String,
+    pub amount: Amount,
+}
+
 pub fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -119,6 +131,21 @@ impl Balance {
     }
 }
 
+impl Price {
+    pub fn to_beancount(&self) -> String {
+        format!("{} price {}  {}\n", self.date, self.currency, self.amount)
+    }
+}
+
+/// A total cost or price, with the sign of the units.
+fn signed(total: Decimal, units: Decimal) -> Decimal {
+    if units.is_sign_negative() {
+        -total
+    } else {
+        total
+    }
+}
+
 impl Txn {
     /// True when beancount can balance it: an elided amount or cost lets it
     /// infer the rest; otherwise the weights must sum to zero per currency.
@@ -137,16 +164,13 @@ impl Txn {
                     _,
                 ) => (
                     if *total {
-                        if a.number.is_sign_negative() {
-                            -c.number
-                        } else {
-                            c.number
-                        }
+                        signed(c.number, a.number)
                     } else {
                         c.number * a.number
                     },
                     &c.currency,
                 ),
+                (None, Some(pr)) if p.price_total => (signed(pr.number, a.number), &pr.currency),
                 (None, Some(pr)) => (pr.number * a.number, &pr.currency),
                 (None, None) => (a.number, &a.currency),
             };
@@ -177,7 +201,7 @@ impl Txn {
                 };
             }
             if let Some(pr) = &p.price {
-                let _ = write!(out, " @ {pr}");
+                let _ = write!(out, " {} {pr}", if p.price_total { "@@" } else { "@" });
             }
             out.push('\n');
         }
@@ -206,6 +230,7 @@ mod tests {
                         total: true,
                     }),
                     price: None,
+                    price_total: false,
                 },
                 Posting::new("Assets:Broker:Cash", None),
             ],
@@ -251,5 +276,35 @@ mod tests {
             total: true,
         });
         assert!(txn(vec![Posting::new("Assets:Cash", cad(-1000)), buy]).is_balanced());
+        // Total prices take the sign of the units; per unit, 10.00 / 3 would be rounded.
+        let units = |n: i64, total: i64| Posting {
+            price: cad(total),
+            price_total: true,
+            ..Posting::new("Assets:Fund", Some(Amount::new(Decimal::new(n, 0), "FUND")))
+        };
+        let mut t = txn(vec![
+            units(3, 1000),
+            units(-1, 350),
+            Posting::new("Expenses:Fees", cad(350)),
+            Posting::new("Assets:Cash", cad(-1000)),
+        ]);
+        assert!(t.is_balanced());
+        assert!(t.to_beancount().contains("Assets:Fund  3 FUND @@ 10 CAD\n"));
+        assert!(
+            t.to_beancount()
+                .contains("Assets:Fund  -1 FUND @@ 3.5 CAD\n")
+        );
+        t.postings[0].price_total = false;
+        assert!(!t.is_balanced());
+    }
+
+    #[test]
+    fn formats_price() {
+        let price = Price {
+            date: NaiveDate::from_ymd_opt(2026, 3, 31).unwrap(),
+            currency: "DSF-BR".into(),
+            amount: Amount::new(Decimal::new(140000, 4), "CAD"),
+        };
+        assert_eq!(price.to_beancount(), "2026-03-31 price DSF-BR  14 CAD\n");
     }
 }

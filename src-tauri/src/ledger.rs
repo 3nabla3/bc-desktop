@@ -1,7 +1,7 @@
 //! Minimal beancount reader: options, includes, open + metadata,
-//! transactions' date/postings, balance. Writers: append, and block splicing.
+//! transactions' date/postings, balance, price. Writers: append, and block splicing.
 
-use crate::model::{Amount, Balance, Cost, Open, Posting, Txn};
+use crate::model::{Amount, Balance, Cost, Open, Posting, Price, Txn};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -25,6 +25,7 @@ pub struct Ledger {
     pub opens: Vec<Open>,
     pub txns: Vec<Txn>,
     pub balances: Vec<Balance>,
+    pub prices: Vec<Price>,
     /// Parse errors, "file:line: message".
     pub errors: Vec<String>,
     /// File of each `open`, canonical, parallel to `opens`.
@@ -193,6 +194,19 @@ fn top_level(
                         amount,
                     });
                 }
+                Some("price") => {
+                    let currency = word(2).ok_or("price needs a commodity")?.to_string();
+                    let amount = parse_amount(&format!(
+                        "{} {}",
+                        word(3).unwrap_or(""),
+                        word(4).unwrap_or("")
+                    ))?;
+                    l.prices.push(Price {
+                        date,
+                        currency,
+                        amount,
+                    });
+                }
                 Some(f @ ("*" | "!" | "txn")) => {
                     let (payee, narration) = match strs[..] {
                         [] => (None, ""),
@@ -209,7 +223,7 @@ fn top_level(
                     });
                     *cur = Cur::Txn;
                 }
-                // close, commodity, price, note, document, custom, other flags...
+                // close, commodity, note, document, custom, other flags...
                 _ => {}
             }
         }
@@ -315,6 +329,7 @@ fn parse_posting(line: &str) -> Result<Posting, String> {
         amount,
         cost,
         price,
+        price_total: false,
     })
 }
 
@@ -459,6 +474,7 @@ include "missing.beancount"
   Assets:Broker:Cash
 
 2026-01-31 balance Assets:Bank:Chequing  -1234.50 CAD
+2026-01-31 price VFV  101.25 CAD
 2026-02-01 * "Bad"
   Assets:Cash  abc CAD
 2026-13-01 open Assets:Nope
@@ -518,14 +534,23 @@ include "missing.beancount"
             }]
         );
 
+        assert_eq!(
+            l.prices,
+            [Price {
+                date: NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+                currency: "VFV".into(),
+                amount: Amount::new(d("101.25"), "CAD"),
+            }]
+        );
+
         let j = dir
             .path()
             .join("journals/2026/2026-01.beancount")
             .display()
             .to_string();
         assert_eq!(l.errors.len(), 3, "{:?}", l.errors);
-        assert_eq!(l.errors[0], format!("{j}:14: bad amount 'abc CAD'"));
-        assert_eq!(l.errors[1], format!("{j}:15: bad date 2026-13-01"));
+        assert_eq!(l.errors[0], format!("{j}:15: bad amount 'abc CAD'"));
+        assert_eq!(l.errors[1], format!("{j}:16: bad date 2026-13-01"));
         assert!(
             l.errors[2].starts_with(&format!("{}:8: include ", main.display())),
             "{}",

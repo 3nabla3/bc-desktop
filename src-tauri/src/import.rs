@@ -1,13 +1,14 @@
 //! Import flow: prepare (identify, extract, dedup) and commit (journals,
 //! includes, archived copies).
 
+use crate::importers::Extracted;
 use crate::ledger::Ledger;
-use crate::model::{Amount, Balance, Open, Posting, Txn};
-use crate::{importers, ledger, project};
-use chrono::{Datelike, NaiveDate};
+use crate::model::{Amount, Balance, Open, Posting, Price, Txn};
+use crate::{importers, ledger, pdf, project};
+use chrono::{Datelike, Months, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// One recognized source file. Sent to the review table and back to commit.
@@ -25,6 +26,8 @@ pub struct ImportFile {
     #[serde(default)]
     pub needs_account: Vec<bool>,
     pub balances: Vec<Balance>,
+    #[serde(default)]
+    pub prices: Vec<Price>,
     pub latest: NaiveDate,
 }
 
@@ -35,6 +38,18 @@ pub struct Prepared {
     pub errors: Vec<String>,
     /// Open account names, for the category dropdown.
     pub accounts: Vec<String>,
+    pub checklist: Vec<ChecklistItem>,
+}
+
+/// An account whose file is expected every month.
+#[derive(Debug, Serialize)]
+pub struct ChecklistItem {
+    pub account: String,
+    pub importer: String,
+    /// Files that can be imported.
+    pub files: usize,
+    /// Why the month can't be imported yet.
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +60,8 @@ pub struct Committed {
 }
 
 const UNCATEGORIZED: &str = "Expenses:Uncategorized";
+/// The importer whose transactions replace the bank's row for the deposit.
+const PAY_STUBS: &str = "adp-paystub";
 
 type Key = (String, NaiveDate, Decimal, String);
 
@@ -58,14 +75,19 @@ fn key(p: &Posting, date: NaiveDate) -> Option<Key> {
     ))
 }
 
+/// The key of posting `p` of `t`. An elided leg has its inferred amount, so a
+/// transfer whose other side was picked in the review table dedups that side's
+/// statement.
+fn posting_key(t: &Txn, p: &Posting) -> Option<Key> {
+    key(p, t.date).or_else(|| key(&inferred(t, p)?, t.date))
+}
+
 /// How many postings with each (account, date, amount) the ledger has.
-/// An elided leg counts with its inferred amount, so a transfer whose other
-/// side was picked in the review table dedups that side's statement.
 fn counts(txns: &[Txn]) -> HashMap<Key, usize> {
     let mut c = HashMap::new();
     for t in txns {
         for p in &t.postings {
-            if let Some(k) = key(p, t.date).or_else(|| key(&inferred(t, p)?, t.date)) {
+            if let Some(k) = posting_key(t, p) {
                 *c.entry(k).or_default() += 1;
             }
         }
@@ -117,9 +139,10 @@ fn dedup(seen: &mut HashMap<Key, usize>, new: Vec<Txn>) -> (Vec<Txn>, usize) {
     (kept, hidden)
 }
 
-/// Appends the `.csv` files under `dir` to `out`, subfolders included, in
-/// name order. Symlinks (no loops) and anything under `skip` are left out.
-fn csv_files(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Appends the `.csv` and `.pdf` files under `dir` to `out`, subfolders
+/// included, in name order. Symlinks (no loops) and anything under `skip` are
+/// left out.
+fn statement_files(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let mut entries = std::fs::read_dir(dir)?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -130,86 +153,307 @@ fn csv_files(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) -> std::io::Result
             continue;
         }
         if meta.is_dir() {
-            csv_files(&p, skip, out)?;
-        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")) {
+            statement_files(&p, skip, out)?;
+        } else if p
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("pdf"))
+        {
             out.push(p);
         }
     }
     Ok(())
 }
 
-/// Dropped or picked paths. A folder is expanded to its `.csv` files outside
-/// the documents folder (archived copies); a file given by itself is always
-/// kept. Each file appears once, at its first position.
+/// What importers read: the text of a PDF, or the file itself.
+fn read_statement(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.starts_with(b"%PDF-") {
+        pdf::text(&bytes)
+    } else {
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    }
+}
+
+/// Refuses a file with rows outside `month` (`YYYY-MM`): without them its
+/// closing balance would be wrong.
+fn check_month(ex: &Extracted, month: &str) -> Result<(), String> {
+    let others: BTreeSet<String> = ex
+        .txns
+        .iter()
+        .map(|t| t.date)
+        .chain([ex.latest])
+        .map(|d| d.format("%Y-%m").to_string())
+        .filter(|m| m != month)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    let others = others.into_iter().collect::<Vec<_>>().join(", ");
+    Err(format!("has rows from {others}: export {month} only"))
+}
+
+/// How many of `txns` have each dedup key.
+fn deposit_counts<'a>(txns: impl Iterator<Item = &'a Txn>) -> BTreeMap<Key, usize> {
+    let mut found = BTreeMap::new();
+    for k in txns.filter_map(|t| key(t.postings.first()?, t.date)) {
+        *found.entry(k).or_default() += 1;
+    }
+    found
+}
+
+/// Why the pay stubs of the salary account `open` can't be imported with the
+/// other files: a deposit without its stub or the reverse, or a deposit that
+/// an older import wrote without its split.
+fn stub_problems(
+    open: &Open,
+    files: &[(String, Extracted)],
+    ledger: &Ledger,
+) -> Result<Vec<String>, String> {
+    let deposit_account = importers::field(open, "deposit-account")?;
+    let payee = importers::field(open, "bank-payee")?.to_lowercase();
+    let taxes = importers::field(open, "taxes")?;
+    let of = |account: &str| -> Vec<&Extracted> {
+        files
+            .iter()
+            .map(|(_, ex)| ex)
+            .filter(|ex| ex.account == account)
+            .collect()
+    };
+    let stubs = deposit_counts(of(&open.account).into_iter().flat_map(|ex| &ex.txns));
+
+    let is_salary = |t: &&Txn| {
+        let is_payee = |p: &String| p.trim().to_lowercase() == payee;
+        let amount = t.postings.first().and_then(|p| p.amount.as_ref());
+        t.payee.as_ref().is_some_and(is_payee) && amount.is_some_and(|a| a.number > Decimal::ZERO)
+    };
+    let banks = of(deposit_account);
+    // Overlapping files repeat the same deposits: the most any one file has.
+    let mut deposits: BTreeMap<Key, usize> = BTreeMap::new();
+    for bank in &banks {
+        for (k, n) in deposit_counts(bank.txns.iter().filter(is_salary)) {
+            let most = deposits.entry(k).or_default();
+            *most = n.max(*most);
+        }
+    }
+    // Every key of `left`, as often as `right` lacks it.
+    let unmatched = |left: &BTreeMap<Key, usize>, right: &BTreeMap<Key, usize>| -> Vec<Key> {
+        left.iter()
+            .flat_map(|(k, n)| {
+                let missing = n.saturating_sub(right.get(k).copied().unwrap_or(0));
+                std::iter::repeat_n(k.clone(), missing)
+            })
+            .collect()
+    };
+    let describe = |(_, date, number, currency): &Key, what: &str, problem: &str| {
+        let amount = Amount::new(*number, currency);
+        (*date, format!("{date}: {what} of {amount} {problem}"))
+    };
+    let without_stub = unmatched(&deposits, &stubs);
+    let without_deposit = match banks[..] {
+        [] => vec![],
+        _ => unmatched(&stubs, &deposits),
+    };
+    let unsplit = stubs.keys().filter(|stub| {
+        ledger.txns.iter().any(|t| {
+            t.postings
+                .iter()
+                .any(|p| posting_key(t, p).as_ref() == Some(*stub))
+                && t.postings.iter().all(|p| p.account != taxes)
+        })
+    });
+    let mut problems: Vec<(NaiveDate, String)> = without_stub
+        .iter()
+        .map(|k| describe(k, "deposit", "has no pay stub"))
+        .chain(
+            without_deposit
+                .iter()
+                .map(|k| describe(k, "pay stub", "has no bank deposit")),
+        )
+        .chain(unsplit.map(|k| {
+            describe(
+                k,
+                "deposit",
+                "is already in the ledger without its split: delete that transaction, then drop the files again",
+            )
+        }))
+        .collect();
+    problems.sort();
+    Ok(problems.into_iter().map(|(_, text)| text).collect())
+}
+
+/// Dropped or picked paths, to import for `month` (`YYYY-MM`). A folder is
+/// expanded to its statement files outside the documents folder (archived
+/// copies); a file given by itself is always kept. Each file appears once, at
+/// its first position.
 #[tauri::command]
-pub fn prepare_import(project: String, paths: Vec<String>) -> Result<Prepared, String> {
+pub fn prepare_import(
+    project: String,
+    month: String,
+    paths: Vec<String>,
+) -> Result<Prepared, String> {
+    let month_end = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
+        .ok()
+        .and_then(|first| first.checked_add_months(Months::new(1)))
+        .ok_or(format!("bad month {month}"))?;
     let project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
     let ledger = ledger::load(&main);
-    let mut seen = counts(&ledger.txns);
-    let mut out = Prepared {
-        files: vec![],
-        unrecognized: vec![],
-        errors: vec![],
-        accounts: ledger.opens.iter().map(|o| o.account.clone()).collect(),
-    };
+    let mut unrecognized = vec![];
+    let mut errors = vec![];
     let docs = docs_dir(&main, &ledger);
     let docs = std::fs::canonicalize(&docs).unwrap_or(docs);
-    let mut files = vec![];
+    let mut paths_found = vec![];
     for path in paths {
         let p = PathBuf::from(&path);
         if !p.is_dir() {
-            files.push(p);
+            paths_found.push(p);
             continue;
         }
         // Canonical, so its entries compare with the canonical `docs`.
-        let found = std::fs::canonicalize(&p).and_then(|dir| csv_files(&dir, &docs, &mut files));
+        let found = std::fs::canonicalize(&p)
+            .and_then(|dir| statement_files(&dir, &docs, &mut paths_found));
         if let Err(e) = found {
-            out.errors.push(format!("{path}: {e}"));
+            errors.push(format!("{path}: {e}"));
         }
     }
     let mut given = HashSet::new();
-    files.retain(|p| given.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
-    for path in files {
-        let path = path.to_string_lossy().into_owned();
-        let name = Path::new(&path)
+    paths_found.retain(|p| given.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+
+    let mut files: Vec<(String, Extracted)> = vec![];
+    // (account, message)
+    let mut problems: Vec<(String, String)> = vec![];
+    for path in paths_found {
+        let name = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let content = match std::fs::read_to_string(&path) {
+        let content = read_statement(&path);
+        let path = path.to_string_lossy().into_owned();
+        let content = match content {
             Ok(c) => c,
             Err(e) => {
-                out.errors.push(format!("{path}: {e}"));
+                errors.push(format!("{path}: {e}"));
                 continue;
             }
         };
         let Some(open) = importers::identify(&name, &content, &ledger.opens) else {
-            out.unrecognized.push(path);
+            unrecognized.push(path);
             continue;
         };
-        match importers::extract(&name, &content, open, &ledger.opens) {
-            Ok(ex) => {
-                let (txns, duplicates) = dedup(&mut seen, ex.txns);
-                out.files.push(ImportFile {
-                    path,
-                    account: ex.account,
-                    importer: ex.importer,
-                    needs_account: txns.iter().map(|t| !t.is_balanced()).collect(),
-                    txns,
-                    duplicates,
-                    balances: ex
-                        .balances
-                        .into_iter()
-                        .filter(|b| !ledger.balances.contains(b))
-                        .collect(),
-                    latest: ex.latest,
-                });
-            }
-            Err(e) => out.errors.push(format!("{path}: {e}")),
+        let extracted = importers::extract(&name, &content, open, &ledger.opens)
+            .and_then(|ex| check_month(&ex, &month).map(|()| ex));
+        match extracted {
+            Ok(ex) => files.push((path, ex)),
+            Err(e) => problems.push((open.account.clone(), format!("{name}: {e}"))),
         }
     }
-    Ok(out)
+    let with_importer = || {
+        ledger
+            .opens
+            .iter()
+            .filter_map(|o| Some((o, o.meta.get("importer")?)))
+    };
+    for (open, _) in with_importer().filter(|(_, importer)| *importer == PAY_STUBS) {
+        // A missing field is a problem too: the deposits can't be checked without it.
+        let found = stub_problems(open, &files, &ledger).unwrap_or_else(|e| vec![e]);
+        problems.extend(found.into_iter().map(|p| (open.account.clone(), p)));
+    }
+
+    let checklist = with_importer()
+        .map(|(open, importer)| {
+            let item = ChecklistItem {
+                account: open.account.clone(),
+                importer: importer.clone(),
+                files: files
+                    .iter()
+                    .filter(|(_, ex)| ex.account == open.account)
+                    .count(),
+                problems: problems
+                    .iter()
+                    .filter(|(account, _)| *account == open.account)
+                    .map(|(_, message)| message.clone())
+                    .collect(),
+            };
+            (open.date < month_end, item)
+        })
+        .filter(|(opened, item)| *opened || item.files > 0 || !item.problems.is_empty())
+        .map(|(_, item)| item)
+        .collect();
+    Ok(Prepared {
+        files: without_duplicates(files, &ledger),
+        unrecognized,
+        errors,
+        accounts: ledger.opens.iter().map(|o| o.account.clone()).collect(),
+        checklist,
+    })
+}
+
+/// The files in the same order, with only what the ledger and the files before
+/// them don't have. Pay stubs go first: they hide the bank's row for the
+/// deposit, which has no split.
+fn without_duplicates(files: Vec<(String, Extracted)>, ledger: &Ledger) -> Vec<ImportFile> {
+    let mut seen = counts(&ledger.txns);
+    let mut balances = ledger.balances.clone();
+    let mut prices: HashSet<(NaiveDate, String)> = ledger
+        .prices
+        .iter()
+        .map(|p| (p.date, p.currency.clone()))
+        .collect();
+    // Stubs never overlap: two alike are two pays, so they only use up the
+    // ledger's rows. `stub_problems` reports a stub dropped twice.
+    let mut left_for_stubs = seen.clone();
+    let mut ordered: Vec<_> = files.into_iter().enumerate().collect();
+    ordered.sort_by_key(|(_, (_, ex))| ex.importer != PAY_STUBS);
+    let mut out: Vec<(usize, ImportFile)> = ordered
+        .into_iter()
+        .map(|(position, (path, ex))| {
+            let (txns, duplicates) = if ex.importer == PAY_STUBS {
+                let (kept, hidden): (Vec<Txn>, Vec<Txn>) = ex.txns.into_iter().partition(|t| {
+                    let k = t.postings.first().and_then(|p| key(p, t.date));
+                    match k.and_then(|k| left_for_stubs.get_mut(&k)) {
+                        Some(n) if *n > 0 => {
+                            *n -= 1;
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+                for (k, n) in deposit_counts(kept.iter()) {
+                    *seen.entry(k).or_default() += n;
+                }
+                (kept, hidden.len())
+            } else {
+                dedup(&mut seen, ex.txns)
+            };
+            let file = ImportFile {
+                path,
+                account: ex.account,
+                importer: ex.importer,
+                needs_account: txns.iter().map(|t| !t.is_balanced()).collect(),
+                txns,
+                duplicates,
+                balances: ex
+                    .balances
+                    .into_iter()
+                    .filter(|b| {
+                        let new = !balances.contains(b);
+                        balances.push(b.clone());
+                        new
+                    })
+                    .collect(),
+                prices: ex
+                    .prices
+                    .into_iter()
+                    .filter(|p| prices.insert((p.date, p.currency.clone())))
+                    .collect(),
+                latest: ex.latest,
+            };
+            (position, file)
+        })
+        .collect();
+    out.sort_by_key(|(position, _)| *position);
+    out.into_iter().map(|(_, file)| file).collect()
 }
 
 #[tauri::command]
@@ -276,8 +520,13 @@ fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result
             entries.push((t.date, t.to_beancount()));
         }
         entries.extend(f.balances.iter().map(|b| (b.date, b.to_beancount())));
+        entries.extend(f.prices.iter().map(|p| (p.date, p.to_beancount())));
+        let prices = match f.prices.len() {
+            0 => String::new(),
+            n => format!(", {n} prices"),
+        };
         notes.push(format!(
-            "{}: {} transactions, {} balances",
+            "{}: {} transactions, {} balances{prices}",
             f.account,
             f.txns.len(),
             f.balances.len()
@@ -406,6 +655,7 @@ mod tests {
                 account: "Assets:Bank".into(),
                 amount: Amount::new(Decimal::new(1234, 2), "CAD"),
             }],
+            prices: vec![],
             latest: d(2, 10),
         }
     }
@@ -422,7 +672,12 @@ mod tests {
         categorized
             .postings
             .push(Posting::new("Income:Salary", None));
-        let f = file(&src, vec![categorized, txn(d(1, 5), -500, 2)]);
+        let mut f = file(&src, vec![categorized, txn(d(1, 5), -500, 2)]);
+        f.prices = vec![Price {
+            date: d(2, 28),
+            currency: "FUND".into(),
+            amount: Amount::new(Decimal::new(14, 0), "CAD"),
+        }];
         let opened = |accounts: &[&str]| Ledger {
             opens: accounts
                 .iter()
@@ -450,7 +705,9 @@ mod tests {
         assert!(
             feb.starts_with("2026-02-10 * \"row 300\"\n  Assets:Bank  3 CAD\n  Income:Salary\n\n")
         );
-        assert!(feb.ends_with("2026-02-11 balance Assets:Bank  12.34 CAD\n"));
+        assert!(feb.ends_with(
+            "2026-02-11 balance Assets:Bank  12.34 CAD\n\n2026-02-28 price FUND  14 CAD\n"
+        ));
         let archived = dir
             .path()
             .join("documents/Assets/Bank/2026-02-10.scotia-chequing.in.csv");
@@ -493,18 +750,27 @@ mod tests {
         assert!(notes.iter().any(|n| n.starts_with("already archived")));
     }
     #[test]
-    fn import_csv_files_walks_folders() {
+    fn import_statement_files_walks_folders() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        for f in ["b.csv", "notes.txt", "sub/a.CSV", "documents/old.csv"] {
+        for f in [
+            "b.csv",
+            "notes.txt",
+            "sub/a.CSV",
+            "sub/c.Pdf",
+            "documents/old.csv",
+        ] {
             std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
             std::fs::write(root.join(f), "x").unwrap();
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(root, root.join("sub/loop")).unwrap();
         let mut out = vec![];
-        csv_files(root, &root.join("documents"), &mut out).unwrap();
-        assert_eq!(out, vec![root.join("b.csv"), root.join("sub/a.CSV")]);
+        statement_files(root, &root.join("documents"), &mut out).unwrap();
+        assert_eq!(
+            out,
+            ["b.csv", "sub/a.CSV", "sub/c.Pdf"].map(|f| root.join(f))
+        );
     }
 
     #[test]
@@ -551,9 +817,8 @@ mod tests {
         let mut seen = counts(&base);
         let (kept, hidden) = dedup(&mut seen, base.clone());
         assert_eq!((kept.len(), hidden), (0, base.len()));
-        let total = overlap.len();
         let (kept, hidden) = dedup(&mut seen, overlap);
-        assert!(hidden > 0 && !kept.is_empty() && kept.len() + hidden == total);
+        assert_eq!((kept.len(), hidden), (2, 4));
     }
 
     #[test]
@@ -590,5 +855,302 @@ mod tests {
                 ("pending diner", Decimal::new(-3410, 2)),
             ]
         );
+    }
+
+    const ACCOUNTS: &str = r#"
+2026-01-01 open Assets:Scotia:Chequing  CAD
+  importer: "scotia-chequing"
+  account-last4: "7350"
+2026-01-01 open Liabilities:Scotia:Visa  CAD
+  importer: "scotia-visa"
+  card-last4: "4821"
+2026-01-01 open Assets:Wise:CAD  CAD
+  importer: "wise"
+  fees: "Expenses:Fees"
+2026-01-01 open Assets:WS:TFSA:Cash  CAD
+  importer: "wealthsimple"
+  account-id: "ZZ1234567CAD"
+  dividends: "Income:Dividends"
+  stock-lending: "Income:StockLending"
+  capital-gains: "Income:CapitalGains"
+2026-01-01 open Income:Northwind:Salary  CAD
+  importer: "adp-paystub"
+  deposit-account: "Assets:Scotia:Chequing"
+  bank-payee: "NORTHWIND CORP "
+  taxes: "Expenses:Payroll:Taxes"
+  other-deductions: "Expenses:Payroll:Other"
+  retirement: "Assets:Desjardins:GRSP:Cash"
+2026-01-01 open Assets:Desjardins:GRSP  DSF-BR
+  importer: "desjardins"
+  symbol: "DSF-BR"
+  cash: "Assets:Desjardins:GRSP:Cash"
+  dpsp: "Assets:Desjardins:DPSP"
+  dpsp-income: "Income:Northwind:DPSP"
+  fees: "Expenses:Fees"
+2026-04-01 open Assets:Later  CAD
+  importer: "wise"
+"#;
+    const SALARY: &str = "Income:Northwind:Salary";
+    const STUBS: [&str; 2] = ["Pay Date 2026-03-02.pdf", "Pay Date 2026-03-16.pdf"];
+    /// (file, new rows, duplicates) when all are dropped at once.
+    const MARCH: [(&str, usize, usize); 9] = [
+        ("scotia-chequing_7350_031426.csv", 5, 1),
+        ("scotia-chequing_7350_032126-overlap.csv", 1, 5),
+        ("Pay Date 2026-03-02.pdf", 1, 0),
+        ("Pay Date 2026-03-16.pdf", 1, 0),
+        ("desjardins-2026-03.pdf", 2, 0),
+        ("scotia-visa.csv", 5, 0),
+        ("scotia-visa-overlap.csv", 3, 3),
+        ("statement_12345678_CAD_2026-03-01_2026-03-31.csv", 4, 0),
+        (
+            "TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-01.csv",
+            5,
+            0,
+        ),
+    ];
+
+    /// A temporary project with an account for each fixture.
+    fn march_project() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.beanbook");
+        std::fs::write(&file, r#"{"format":1,"ledger":"ledger.beancount"}"#).unwrap();
+        std::fs::write(
+            dir.path().join("ledger.beancount"),
+            "include \"accounts.beancount\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("accounts.beancount"), ACCOUNTS).unwrap();
+        (dir, file.to_string_lossy().into())
+    }
+
+    fn drop_files<'a>(project: &str, names: impl IntoIterator<Item = &'a str>) -> Prepared {
+        let paths = names
+            .into_iter()
+            .map(|n| format!("tests/fixtures/{n}"))
+            .collect();
+        prepare_import(project.into(), "2026-03".into(), paths).unwrap()
+    }
+
+    /// (file, new rows, duplicates) for each prepared file.
+    fn rows(prepared: &Prepared) -> Vec<(&str, usize, usize)> {
+        prepared
+            .files
+            .iter()
+            .map(|f| {
+                let name = Path::new(&f.path).file_name().unwrap().to_str().unwrap();
+                (name, f.txns.len(), f.duplicates)
+            })
+            .collect()
+    }
+
+    fn item<'a>(prepared: &'a Prepared, account: &str) -> &'a ChecklistItem {
+        let mut items = prepared.checklist.iter();
+        items.find(|c| c.account == account).unwrap()
+    }
+
+    #[test]
+    fn prepare_march_then_again_after_commit() {
+        let (_dir, project) = march_project();
+        let prepared = drop_files(&project, MARCH.map(|(name, ..)| name));
+        assert_eq!(rows(&prepared), MARCH);
+        assert!(prepared.unrecognized.is_empty() && prepared.errors.is_empty());
+        // Not the account opened in April.
+        assert_eq!(prepared.checklist.len(), 6);
+        assert!(
+            prepared
+                .checklist
+                .iter()
+                .all(|c| c.files > 0 && c.problems.is_empty()),
+            "{:?}",
+            prepared.checklist
+        );
+
+        // In the other order, stubs still win over the bank's rows.
+        let reversed = drop_files(&project, STUBS.into_iter().rev());
+        assert_eq!(rows(&reversed), [(STUBS[1], 1, 0), (STUBS[0], 1, 0)]);
+        let is_stub = |name: &&str| STUBS.contains(name);
+        let names = MARCH.map(|(name, ..)| name);
+        let others = names.into_iter().filter(|n| !is_stub(n));
+        let stubs_last = drop_files(&project, others.chain(STUBS));
+        let sorted = |prepared: &Prepared| {
+            let mut found: Vec<_> = rows(prepared)
+                .into_iter()
+                .map(|(name, new, hidden)| (name.to_string(), new, hidden))
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(sorted(&stubs_last), sorted(&prepared));
+
+        let ledger = commit_import(project.clone(), prepared.files)
+            .unwrap()
+            .ledger;
+        assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+        assert_eq!((ledger.txns.len(), ledger.prices.len()), (27, 1));
+        let again = drop_files(&project, names);
+        assert!(
+            again
+                .files
+                .iter()
+                .all(|f| f.txns.is_empty() && f.balances.is_empty() && f.prices.is_empty())
+        );
+        assert!(again.checklist.iter().all(|c| c.problems.is_empty()));
+    }
+
+    #[test]
+    fn prepare_writes_a_statement_dropped_twice_once() {
+        let (dir, project) = march_project();
+        let copy = dir.path().join("copy.pdf");
+        std::fs::copy("tests/fixtures/desjardins-2026-03.pdf", &copy).unwrap();
+        let paths = vec![
+            "tests/fixtures/desjardins-2026-03.pdf".into(),
+            copy.to_string_lossy().into(),
+        ];
+        let files = prepare_import(project, "2026-03".into(), paths)
+            .unwrap()
+            .files;
+        let new = |f: &ImportFile| (f.txns.len(), f.balances.len(), f.prices.len());
+        assert_eq!(
+            files.iter().map(new).collect::<Vec<_>>(),
+            [(2, 3, 1), (0, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn prepare_keeps_two_identical_pays() {
+        let (dir, project) = march_project();
+        let copy = dir.path().join("bonus.pdf");
+        std::fs::copy(format!("tests/fixtures/{}", STUBS[0]), &copy).unwrap();
+        let bank = std::fs::read_to_string(format!("tests/fixtures/{}", MARCH[0].0)).unwrap();
+        let deposit = bank.lines().last().unwrap().to_string();
+        let bank_twice = dir.path().join(MARCH[0].0);
+        std::fs::write(&bank_twice, format!("{}\n{deposit}\n", bank.trim_end())).unwrap();
+        let prepare = |bank: String| {
+            let stub = format!("tests/fixtures/{}", STUBS[0]);
+            let paths = vec![stub, copy.to_string_lossy().into(), bank];
+            prepare_import(project.clone(), "2026-03".into(), paths).unwrap()
+        };
+        let twice = || prepare(bank_twice.to_string_lossy().into());
+        let prepared = twice();
+        assert!(item(&prepared, SALARY).problems.is_empty());
+        let new = |p: &Prepared| p.files.iter().map(|f| f.txns.len()).collect::<Vec<_>>();
+        assert_eq!(new(&prepared), [1, 1, 5]);
+        commit_import(project.clone(), prepared.files).unwrap();
+        assert_eq!(new(&twice()), [0, 0, 0]);
+        // With one deposit, the second stub is a copy.
+        let copied = prepare(format!("tests/fixtures/{}", MARCH[0].0));
+        assert_eq!(item(&copied, SALARY).problems.len(), 1);
+    }
+
+    #[test]
+    fn prepare_matches_deposits_with_stubs() {
+        let (_dir, project) = march_project();
+        let without_stub = MARCH.map(|(name, ..)| name).into_iter();
+        let prepared = drop_files(&project, without_stub.filter(|n| *n != STUBS[1]));
+        assert_eq!(
+            item(&prepared, SALARY).problems,
+            ["2026-03-16: deposit of 1850 CAD has no pay stub"]
+        );
+        let prepared = drop_files(&project, [MARCH[0].0, STUBS[0], STUBS[1]]);
+        assert_eq!(
+            item(&prepared, SALARY).problems,
+            ["2026-03-16: pay stub of 1850 CAD has no bank deposit"]
+        );
+        // Without a bank file there is nothing to compare: that account is missing.
+        let prepared = drop_files(&project, STUBS);
+        assert!(item(&prepared, SALARY).problems.is_empty());
+        assert_eq!(item(&prepared, "Assets:Scotia:Chequing").files, 0);
+    }
+
+    #[test]
+    fn prepare_reports_a_deposit_imported_without_its_split() {
+        let (dir, project) = march_project();
+        let journal = "2026-03-02 * \"Northwind Corp\" \"payroll deposit\"\n  \
+                       Assets:Scotia:Chequing  1850 CAD\n  Income:Northwind:Salary\n";
+        ledger::append(&dir.path().join("ledger.beancount"), journal).unwrap();
+        let prepared = drop_files(&project, [MARCH[0].0, STUBS[0]]);
+        let problems = &item(&prepared, SALARY).problems;
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with(
+            "2026-03-02: deposit of 1850 CAD is already in the ledger without its split"
+        ));
+    }
+
+    #[test]
+    fn prepare_refuses_other_months_and_unreadable_files() {
+        let (dir, project) = march_project();
+        let bad = |name: &str, content: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let statement = std::fs::read("tests/fixtures/desjardins-2026-03.pdf").unwrap();
+        let paths = vec![
+            "tests/fixtures/statement_12345678_CAD_2026-03-15_2026-04-15.csv".into(),
+            "tests/fixtures/TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-15-overlap.csv"
+                .into(),
+            bad("unknown.csv", b"a,b\n1,2\n"),
+            bad("truncated.pdf", &statement[..statement.len() / 2]),
+            // Recognized, but its date can't be read.
+            "tests/fixtures/scotia-visa.csv".into(),
+            bad(
+                "visa.csv",
+                &std::fs::read("tests/fixtures/scotia-visa.csv")
+                    .map(|b| String::from_utf8(b).unwrap().replace("2026-03-02", "soon"))
+                    .unwrap()
+                    .into_bytes(),
+            ),
+        ];
+        let prepared = prepare_import(project.clone(), "2026-03".into(), paths).unwrap();
+        assert_eq!(rows(&prepared), [("scotia-visa.csv", 5, 0)]);
+        assert_eq!(prepared.unrecognized.len(), 1);
+        assert!(prepared.unrecognized[0].ends_with("unknown.csv"));
+        assert_eq!(prepared.errors.len(), 1);
+        assert!(prepared.errors[0].contains("truncated.pdf: unreadable PDF"));
+        for account in ["Assets:Wise:CAD", "Assets:WS:TFSA:Cash"] {
+            let item = item(&prepared, account);
+            assert_eq!((item.files, item.problems.len()), (0, 1));
+            assert!(
+                item.problems[0].ends_with("has rows from 2026-04: export 2026-03 only"),
+                "{}",
+                item.problems[0]
+            );
+        }
+        // A bad file is a problem even next to a good one.
+        let visa = item(&prepared, "Liabilities:Scotia:Visa");
+        assert_eq!((visa.files, visa.problems.len()), (1, 1));
+        assert!(visa.problems[0].starts_with("visa.csv: line 7"));
+        // Nothing dropped: missing, without a problem.
+        let missing = item(&prepared, "Assets:Desjardins:GRSP");
+        assert_eq!((missing.files, missing.problems.len()), (0, 0));
+        assert!(prepare_import(project, "March".into(), vec![]).is_err());
+    }
+
+    #[test]
+    fn import_dedup_wise_and_wealthsimple_fixtures() {
+        let opens = {
+            let (_dir, project) = march_project();
+            let main = project::load(Path::new(&project)).unwrap().ledger_path();
+            ledger::load(&main).opens
+        };
+        let fixture = |name: &str| {
+            let text = std::fs::read_to_string(format!("tests/fixtures/{name}")).unwrap();
+            let open = importers::identify(name, &text, &opens).unwrap();
+            importers::extract(name, &text, open, &opens).unwrap().txns
+        };
+        for (base, overlap) in [
+            (
+                "statement_12345678_CAD_2026-03-01_2026-03-31.csv",
+                "statement_12345678_CAD_2026-03-15_2026-04-15.csv",
+            ),
+            (
+                "TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-01.csv",
+                "TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-15-overlap.csv",
+            ),
+        ] {
+            let mut seen = counts(&fixture(base));
+            let (kept, hidden) = dedup(&mut seen, fixture(overlap));
+            assert_eq!((kept.len(), hidden), (1, 2), "{overlap}");
+        }
     }
 }
