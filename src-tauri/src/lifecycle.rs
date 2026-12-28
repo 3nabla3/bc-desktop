@@ -14,7 +14,7 @@ fn remembered_file(dir: &Path) -> PathBuf {
     dir.join("last-project")
 }
 
-/// The `.bc-desktop` path passed on the command line (file association), if any.
+/// The `.beanbook` path passed on the command line (file association), if any.
 pub fn project_arg(args: &[String]) -> Option<String> {
     args.iter()
         .skip(1)
@@ -54,7 +54,7 @@ fn startup(args: &[String], dir: &Path) -> Result<Option<String>, String> {
 /// A project on the start screen's recent list.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct RecentProject {
-    /// Path of the `.bc-desktop` file.
+    /// Path of the `.beanbook` file.
     path: String,
     folder: String,
     title: String,
@@ -171,10 +171,10 @@ mod tests {
     fn startup_order_and_missing_file() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("config");
-        let none: Vec<String> = vec!["bc-desktop".into()];
+        let none: Vec<String> = vec!["beanbook".into()];
         assert_eq!(startup(&none, &cfg), Ok(None));
 
-        let file = dir.path().join("a.bc-desktop");
+        let file = dir.path().join("a.beanbook");
         std::fs::write(&file, "{}").unwrap();
         remember(&cfg, &file).unwrap();
         assert_eq!(
@@ -182,12 +182,8 @@ mod tests {
             Ok(Some(file.to_string_lossy().into()))
         );
 
-        let argv = vec![
-            "bc-desktop".into(),
-            "--flag".into(),
-            "/x/b.bc-desktop".into(),
-        ];
-        assert_eq!(startup(&argv, &cfg), Ok(Some("/x/b.bc-desktop".into())));
+        let argv = vec!["beanbook".into(), "--flag".into(), "/x/b.beanbook".into()];
+        assert_eq!(startup(&argv, &cfg), Ok(Some("/x/b.beanbook".into())));
 
         std::fs::remove_file(&file).unwrap();
         assert!(startup(&none, &cfg).is_err());
@@ -201,7 +197,7 @@ mod tests {
     }
 
     fn new_project(dir: &Path, name: &str) -> String {
-        let file = dir.join(format!("{name}.bc-desktop"));
+        let file = dir.join(format!("{name}.beanbook"));
         std::fs::write(
             &file,
             format!(r#"{{"format":1,"ledger":"{name}.beancount"}}"#),

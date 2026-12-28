@@ -117,7 +117,7 @@ mod tests {
         let first = root.join("first");
         let second = root.join("second");
         let launchers = vec![
-            Command::new("bc-desktop-no-such-terminal"),
+            Command::new("beanbook-no-such-terminal"),
             fake_terminal(&first),
             fake_terminal(&second),
         ];
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn reports_a_missing_terminal_or_folder() {
         let directory = tempfile::tempdir().unwrap();
-        let missing = || vec![Command::new("bc-desktop-no-such-terminal")];
+        let missing = || vec![Command::new("beanbook-no-such-terminal")];
         assert_eq!(
             launch_first(missing(), directory.path(), &[]),
             Err("No terminal found.".into())

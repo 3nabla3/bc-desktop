@@ -40,7 +40,7 @@ export default function StartScreen(props: {
 
   async function pick() {
     const path = await open({
-      filters: [{ name: "bc-desktop project", extensions: ["bc-desktop"] }],
+      filters: [{ name: "Beanbook project", extensions: ["beanbook"] }],
     });
     if (path) props.onOpen(path);
   }

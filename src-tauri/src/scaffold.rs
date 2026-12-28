@@ -73,7 +73,7 @@ pub fn project_folder(parent: String, title: String) -> Option<String> {
 
 /// Scaffold a project in a subfolder of `parent` named after `title` (must be empty or
 /// missing). `accounts` and `categories` are opens built by the wizard. Returns the
-/// `.bc-desktop` path.
+/// `.beanbook` path.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn create_project(
@@ -197,7 +197,7 @@ mod tests {
         let file = run(dir.path(), "Personal Ledger!").unwrap();
         assert_eq!(
             file,
-            root.join("personal-ledger.bc-desktop").to_string_lossy()
+            root.join("personal-ledger.beanbook").to_string_lossy()
         );
         let p = crate::project::load(Path::new(&file)).unwrap();
         assert_eq!(p.ledger_path(), root.join("ledger.beancount"));

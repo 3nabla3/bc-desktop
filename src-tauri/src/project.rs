@@ -1,10 +1,10 @@
-//! The `<slug>.bc-desktop` project file.
+//! The `<slug>.beanbook` project file.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: u32 = 1;
-pub const EXTENSION: &str = "bc-desktop";
+pub const EXTENSION: &str = "beanbook";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -15,7 +15,7 @@ pub struct ProjectFile {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Project {
-    /// Path of the `.bc-desktop` file.
+    /// Path of the `.beanbook` file.
     pub file: PathBuf,
     pub settings: ProjectFile,
 }
@@ -34,7 +34,7 @@ pub fn load(file: &Path) -> Result<Project, String> {
     let settings: ProjectFile =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     if settings.format > FORMAT {
-        return Err(format!("{} needs a newer bc-desktop", file.display()));
+        return Err(format!("{} needs a newer Beanbook", file.display()));
     }
     Ok(Project {
         file: file.to_path_buf(),
