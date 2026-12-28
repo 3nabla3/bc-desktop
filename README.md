@@ -1,10 +1,8 @@
-# Tauri + React + Typescript
+# Beanbook
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
-
-## Recommended IDE Setup
-
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+A desktop app for [Beancount](https://beancount.github.io/) ledgers. It creates
+projects, imports bank statements, manages accounts, and opens the ledger's
+reports in Fava.
 
 ## Bundled uv
 
