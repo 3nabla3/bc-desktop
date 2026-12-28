@@ -75,23 +75,18 @@ pub fn project_folder(parent: String, title: String) -> Option<String> {
 /// missing). `accounts` and `categories` are opens built by the wizard. Returns the
 /// `.beanbook` path.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub fn create_project(
     parent: String,
     title: String,
     currency: String,
     start_date: NaiveDate,
-    currencies: Vec<String>,
     accounts: Vec<Open>,
     categories: Vec<Open>,
 ) -> Result<String, String> {
     let root = project_root(&parent, &title)?;
     let folder = root.display();
-    if let Some(c) = std::iter::once(&currency)
-        .chain(&currencies)
-        .find(|c| !valid_currency(c))
-    {
-        return Err(format!("invalid currency {c}"));
+    if !valid_currency(&currency) {
+        return Err(format!("invalid currency {currency}"));
     }
     let mut seen = std::collections::HashSet::new();
     for o in accounts.iter().chain(&categories) {
@@ -111,15 +106,11 @@ pub fn create_project(
     std::fs::create_dir(root.join("journals")).map_err(|e| e.to_string())?;
     std::fs::create_dir(root.join("documents")).map_err(|e| e.to_string())?;
 
-    let mut ledger = format!(
-        "option \"title\" {}\noption \"operating_currency\" {}\noption \"documents\" \"documents\"\n\n",
+    let ledger = format!(
+        "option \"title\" {}\noption \"operating_currency\" {}\noption \"documents\" \"documents\"\n\ninclude \"accounts.beancount\"\ninclude \"prices.beancount\"\n",
         quote(&title),
         quote(&currency)
     );
-    for c in std::iter::once(&currency).chain(currencies.iter().filter(|c| **c != currency)) {
-        ledger += &format!("{start_date} commodity {c}\n");
-    }
-    ledger += "\ninclude \"accounts.beancount\"\ninclude \"prices.beancount\"\n";
 
     let mut opens: Vec<Open> = ALWAYS
         .iter()
@@ -178,7 +169,6 @@ mod tests {
             title.into(),
             "CAD".into(),
             NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
-            vec!["USD".into(), "CAD".into()],
             vec![open(
                 "Liabilities:Visa",
                 &["CAD"],
@@ -203,7 +193,8 @@ mod tests {
         assert_eq!(p.ledger_path(), root.join("ledger.beancount"));
         let ledger = std::fs::read_to_string(root.join("ledger.beancount")).unwrap();
         assert!(ledger.contains("option \"title\" \"Personal Ledger!\""));
-        assert!(ledger.contains("2026-01-01 commodity CAD\n2026-01-01 commodity USD\n"));
+        assert!(ledger.contains("option \"operating_currency\" \"CAD\""));
+        assert!(!ledger.contains("commodity"));
         assert!(ledger.contains("include \"accounts.beancount\""));
         let accounts = std::fs::read_to_string(root.join("accounts.beancount")).unwrap();
         assert!(accounts.contains("2026-01-01 open Equity:Opening-Balances\n"));

@@ -475,7 +475,6 @@ mod tests {
             "T".into(),
             "CAD".into(),
             "2026-01-01".parse().unwrap(),
-            vec![],
             vec![visa.clone()],
             vec![],
         )
