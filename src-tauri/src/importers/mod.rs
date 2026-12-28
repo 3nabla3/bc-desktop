@@ -1,9 +1,10 @@
-//! CSV importers. Each one is matched to an account by the `importer:`
+//! Importers for CSV files, and for PDFs through the text of `pdf::text`. Each one is matched to an account by the `importer:`
 //! metadata on its `open` directive.
 
 use crate::model::{Balance, Open, Price, Txn};
 use chrono::NaiveDate;
 
+mod adp_paystub;
 mod scotia_chequing;
 mod scotia_visa;
 mod wealthsimple;
@@ -17,7 +18,8 @@ pub struct Extracted {
     pub importer: String,
     /// Single-posting transactions carry only the source account's posting;
     /// the other side is picked in the review table. Complete ones balance.
-    /// In both, `postings[0]` is the posting on `account` (the dedup key).
+    /// In both, `postings[0]` is the dedup key: the posting on `account`, or
+    /// for a pay stub the bank deposit.
     pub txns: Vec<Txn>,
     /// One per balance-column file, dated the day after its latest row.
     pub balances: Vec<Balance>,
@@ -42,7 +44,20 @@ const IMPORTERS: &[(&str, IdentifyFn, ExtractFn)] = &[
         wealthsimple::identify,
         wealthsimple::extract,
     ),
+    ("adp-paystub", adp_paystub::identify, adp_paystub::extract),
 ];
+
+/// ADP Canada only prints dollar signs.
+const CAD: &str = "CAD";
+
+/// The value of an importer's metadata key on its `open`.
+pub fn field<'a>(open: &'a Open, key: &str) -> Result<&'a str, String> {
+    open.meta
+        .get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .ok_or(format!("account has no {key} metadata"))
+}
 
 fn strip_bom(content: &str) -> &str {
     content.strip_prefix('\u{feff}').unwrap_or(content)
@@ -85,6 +100,16 @@ pub fn importer_fields() -> Vec<(&'static str, Vec<&'static str>)> {
         (
             "wealthsimple",
             vec!["account-id", "dividends", "stock-lending", "capital-gains"],
+        ),
+        (
+            "adp-paystub",
+            vec![
+                "deposit-account",
+                "bank-payee",
+                "taxes",
+                "other-deductions",
+                "retirement",
+            ],
         ),
     ]
 }
