@@ -21,6 +21,20 @@ later side is recognized as a duplicate.
 The PDFs in `src-tauri/tests/fixtures` hold invented data. To write them again, run
 `cargo run --example make_pdf_fixtures` in `src-tauri`.
 
+## Suggested categories
+
+While you categorize an import, Beanbook can suggest an account for each transaction. It
+asks the `tev1:4b` model in your own [Ollama](https://ollama.com/download), 0.35.0 or
+later, so transactions stay on your computer. Beanbook offers to download the model
+(4.6 GB) if it is missing. Everything else works without Ollama.
+
+The model sees the transaction, the description of its statement's account, the accounts
+you can pick with their `description`, and what you picked before for the same payee and
+description. Descriptions make better suggestions.
+
+A transaction whose suggestion was ready when you picked keeps it in `category-guess` and
+`category-confidence`, to compare with what you picked.
+
 ## Bundled uv
 
 The app ships [uv](https://docs.astral.sh/uv/), which installs Fava on first use.
@@ -48,7 +62,7 @@ time. To run one alone:
 - `bun run format:check`: the same, but only reports, as CI does
 - `bun run lint`: clippy, where any warning is an error, as for releases
 - `bun run test`: cargo test (not `bun test`, which is Bun's own test runner)
-- `bun run test:scripts`: the tests of `scripts`
+- `bun run test:scripts`: the tests of `scripts` and `src`
 
 ## Release notes
 

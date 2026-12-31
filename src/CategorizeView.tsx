@@ -8,9 +8,25 @@ import Form from "react-bootstrap/Form";
 import ProgressBar from "react-bootstrap/ProgressBar";
 import Stack from "react-bootstrap/Stack";
 import { fileName, fmt } from "./ImportView";
-import type { Committed, Open, Prepared } from "./types";
+import SuggestedLine, { acceptedAccount, topAccounts } from "./SuggestedLine";
+import type { Picks } from "./suggestionQueue";
+import type { Committed, Open, Prepared, Suggestion, Txn } from "./types";
+import { type Row, useSuggestions, withPick } from "./useSuggestions";
 
 const ROOTS = ["Expenses", "Income", "Assets", "Liabilities"];
+
+/** Records what the model suggested, to measure its accuracy later. */
+const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
+  guess
+    ? {
+        ...transaction,
+        meta: {
+          ...transaction.meta,
+          "category-guess": guess.choice,
+          "category-confidence": guess.confidence.toFixed(2),
+        },
+      }
+    : transaction;
 
 const rootOf = (account: string) => account.split(":")[0];
 
@@ -24,7 +40,7 @@ export default function CategorizeView(props: {
 }) {
   const { prepared } = props;
   // Rows needing a counter-account, in file order then row order.
-  const [rows] = useState(() =>
+  const [rows] = useState<Row[]>(() =>
     prepared.files.flatMap((file) =>
       file.txns.flatMap((transaction, position) =>
         file.needs_account[position]
@@ -35,11 +51,22 @@ export default function CategorizeView(props: {
   );
   // Past the last row: the end page.
   const [index, setIndex] = useState(0);
-  // By row number: the account, or null when skipped. Absent until decided.
-  const [picks, setPicks] = useState<Record<number, string | null>>({});
+  const [picks, setPicks] = useState<Picks>({});
+  // By row number: the suggestion that was ready when the row was picked or skipped.
+  const [guesses, setGuesses] = useState<
+    Record<number, Suggestion | undefined>
+  >({});
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const suggestions = useSuggestions({
+    project: props.project,
+    rows,
+    picks,
+    onScreen: index,
+    isStopped: busy,
+  });
 
   const row = index < rows.length ? rows[index] : null;
   const categorized = Object.values(picks).filter(Boolean).length;
@@ -48,27 +75,10 @@ export default function CategorizeView(props: {
     // Once clicked, never again: a second click (or a failed retry) must never append twice.
     setBusy(true);
     const changed = new Map(
-      rows.map(({ transaction }, number) => {
-        const account = picks[number];
-        return [
-          transaction,
-          account
-            ? {
-                ...transaction,
-                postings: [
-                  ...transaction.postings,
-                  {
-                    account,
-                    amount: null,
-                    cost: null,
-                    price: null,
-                    price_total: false,
-                  },
-                ],
-              }
-            : transaction,
-        ];
-      }),
+      rows.map(({ transaction }, number) => [
+        transaction,
+        withGuess(withPick(transaction, picks[number]), guesses[number]),
+      ]),
     );
     const files = prepared.files.map((file) => ({
       ...file,
@@ -94,7 +104,11 @@ export default function CategorizeView(props: {
   }
 
   function decide(account: string | null) {
-    setPicks({ ...picks, [index]: account });
+    const newPicks = { ...picks, [index]: account };
+    if (index in picks && picks[index] !== account)
+      suggestions.correct(newPicks);
+    setPicks(newPicks);
+    setGuesses({ ...guesses, [index]: suggestions.answer ?? undefined });
     show(index + 1);
   }
 
@@ -118,13 +132,22 @@ export default function CategorizeView(props: {
     ),
   })).filter((group) => group.accounts.length > 0);
 
+  function pickedByKey(key: string) {
+    if (filter.trim())
+      return key === "Enter" ? groups[0]?.accounts[0] : undefined;
+    if (key === "Enter") return acceptedAccount(suggestions.answer);
+    // Only while the filter is empty, so "401k" can be typed.
+    return !filter && ["1", "2", "3"].includes(key)
+      ? topAccounts(suggestions.answer)[Number(key) - 1]?.[0]
+      : undefined;
+  }
+
   function pressKey(event: React.KeyboardEvent) {
-    if (event.key !== "Enter") return;
+    const account = pickedByKey(event.key);
+    if (!account) return;
     event.preventDefault();
     // A key held down must not run through the rows.
-    if (event.repeat || !filter.trim()) return;
-    const firstMatch = groups[0]?.accounts[0];
-    if (firstMatch) decide(firstMatch);
+    if (!event.repeat) decide(account);
   }
 
   const describe = (account: string) =>
@@ -162,6 +185,12 @@ export default function CategorizeView(props: {
               </Card.Text>
             </Card.Body>
           </Card>
+          <SuggestedLine
+            suggestions={suggestions}
+            rowCount={rows.length}
+            describe={describe}
+            onPick={decide}
+          />
           <Form.Control
             key={index} // remount on each row so autoFocus refocuses it
             autoFocus
