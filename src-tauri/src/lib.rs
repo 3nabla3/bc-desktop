@@ -9,6 +9,7 @@ mod model;
 mod pdf;
 mod project;
 mod scaffold;
+mod suggest;
 mod terminal;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -54,6 +55,9 @@ pub fn run() {
             accounts::load_ledger,
             accounts::add_account,
             accounts::update_account,
+            suggest::suggestion_status,
+            suggest::download_model,
+            suggest::suggest,
             terminal::open_terminal,
             fava::fava_installed,
             fava::install_fava,

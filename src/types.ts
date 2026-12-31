@@ -46,7 +46,7 @@ export type ImportFile = {
   txns: Txn[];
   duplicates: number;
   needs_account: boolean[];
-  // Per txn: what its category dropdown offers, empty when it needs none.
+  // Per txn: the accounts its buttons offer, empty when it needs none.
   accounts: string[][];
   balances: Balance[];
   prices: Price[];
@@ -83,3 +83,15 @@ export type RecentProject = {
   title: string;
   found: boolean;
 };
+
+// Mirrors src-tauri/src/suggest.rs.
+// "ollama_missing": not found, not running or too old.
+export type SuggestionStatus = "ready" | "model_missing" | "ollama_missing";
+// In bytes.
+export type DownloadProgress = { completed: number; total: number };
+export type Suggestion = {
+  choice: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+};
+export type SuggestError = "model_missing" | { failed: string };
