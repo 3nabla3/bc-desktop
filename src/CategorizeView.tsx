@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import Alert from "react-bootstrap/Alert";
@@ -6,14 +6,15 @@ import Button from "react-bootstrap/Button";
 import Card from "react-bootstrap/Card";
 import Form from "react-bootstrap/Form";
 import ProgressBar from "react-bootstrap/ProgressBar";
+import Spinner from "react-bootstrap/Spinner";
 import Stack from "react-bootstrap/Stack";
+import ImportRecap from "./ImportRecap";
 import { fileName, fmt } from "./ImportView";
+import { type Pair, recap, ROOTS, rootOf } from "./recap";
 import SuggestedLine, { acceptedAccount, topAccounts } from "./SuggestedLine";
 import type { Picks } from "./suggestionQueue";
 import type { Committed, Open, Prepared, Suggestion, Txn } from "./types";
 import { type Row, useSuggestions, withPick } from "./useSuggestions";
-
-const ROOTS = ["Expenses", "Income", "Assets", "Liabilities"];
 
 /** Records what the model suggested, to measure its accuracy later. */
 const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
@@ -28,9 +29,7 @@ const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
       }
     : transaction;
 
-const rootOf = (account: string) => account.split(":")[0];
-
-/** One unbalanced row at a time, then an end page that writes the whole import. */
+/** One unbalanced row at a time, then a recap that writes the whole import. */
 export default function CategorizeView(props: {
   project: string;
   prepared: Prepared;
@@ -49,8 +48,12 @@ export default function CategorizeView(props: {
       ),
     ),
   );
-  // Past the last row: the end page.
+  // Past the last row: the recap.
   const [index, setIndex] = useState(0);
+  // The row on screen was opened from the recap, and leads back to it.
+  const [isFixing, setIsFixing] = useState(false);
+  // The transfers picked by hand, each written as one transaction. Null until known.
+  const [pairs, setPairs] = useState<Pair[] | null>(null);
   const [picks, setPicks] = useState<Picks>({});
   // By row number: the suggestion that was ready when the row was picked or skipped.
   const [guesses, setGuesses] = useState<
@@ -71,26 +74,49 @@ export default function CategorizeView(props: {
   const row = index < rows.length ? rows[index] : null;
   const categorized = Object.values(picks).filter(Boolean).length;
 
-  async function commit() {
-    // Once clicked, never again: a second click (or a failed retry) must never append twice.
-    setBusy(true);
+  /** The files to write, with the picks. */
+  function pickedFiles() {
     const changed = new Map(
       rows.map(({ transaction }, number) => [
         transaction,
         withGuess(withPick(transaction, picks[number]), guesses[number]),
       ]),
     );
-    const files = prepared.files.map((file) => ({
+    return prepared.files.map((file) => ({
       ...file,
       txns: file.txns.map(
         (transaction) => changed.get(transaction) ?? transaction,
       ),
     }));
+  }
+
+  const isRecap = !row;
+  useEffect(() => {
+    if (!isRecap) return;
+    let isLatest = true;
+    invoke<Pair[]>("picked_transfers", { files: pickedFiles() }).then(
+      (found) => {
+        if (isLatest) setPairs(found);
+      },
+      (err) => {
+        if (isLatest) setError(String(err));
+      },
+    );
+    return () => {
+      isLatest = false;
+      setPairs(null);
+      setError("");
+    };
+  }, [isRecap]);
+
+  async function commit() {
+    // Once clicked, never again: a second click (or a failed retry) must never append twice.
+    setBusy(true);
     try {
       props.onDone(
         await invoke<Committed>("commit_import", {
           project: props.project,
-          files,
+          files: pickedFiles(),
         }),
       );
     } catch (err) {
@@ -98,8 +124,9 @@ export default function CategorizeView(props: {
     }
   }
 
-  function show(number: number) {
+  function show(number: number, isFromRecap = false) {
     setIndex(number);
+    setIsFixing(isFromRecap);
     setFilter("");
   }
 
@@ -109,7 +136,7 @@ export default function CategorizeView(props: {
       suggestions.correct(newPicks);
     setPicks(newPicks);
     setGuesses({ ...guesses, [index]: suggestions.answer ?? undefined });
-    show(index + 1);
+    show(isFixing ? rows.length : index + 1);
   }
 
   async function cancel() {
@@ -224,11 +251,25 @@ export default function CategorizeView(props: {
           ))}
         </>
       )}
-      <Stack direction="horizontal" gap={2}>
+      {!row &&
+        (pairs ? (
+          <ImportRecap
+            sections={recap(prepared.files, picks, pairs, props.opens)}
+            isDisabled={busy}
+            onOpen={(number) => show(number, true)}
+          />
+        ) : (
+          !error && <Spinner className="mb-3" />
+        ))}
+      <Stack
+        direction="horizontal"
+        gap={2}
+        className={row ? undefined : "sticky-bottom bg-body py-3"}
+      >
         <Button
           variant="secondary"
-          disabled={index === 0 || busy}
-          onClick={() => show(index - 1)}
+          disabled={(index === 0 && !isFixing) || busy}
+          onClick={() => show(isFixing ? rows.length : index - 1)}
         >
           Back
         </Button>
@@ -237,12 +278,12 @@ export default function CategorizeView(props: {
             Skip
           </Button>
         ) : (
-          <Button onClick={commit} disabled={busy}>
+          <Button onClick={commit} disabled={busy || !pairs}>
             Import{" "}
             {prepared.files.reduce(
               (total, file) => total + file.txns.length,
               0,
-            )}{" "}
+            ) - (pairs?.length ?? 0)}{" "}
             transactions
           </Button>
         )}
