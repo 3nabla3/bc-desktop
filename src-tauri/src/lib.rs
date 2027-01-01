@@ -51,6 +51,7 @@ pub fn run() {
             lifecycle::recent_projects,
             lifecycle::remove_recent_project,
             import::prepare_import,
+            import::picked_transfers,
             import::commit_import,
             accounts::load_ledger,
             accounts::add_account,

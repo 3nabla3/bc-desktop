@@ -720,17 +720,22 @@ fn merge(earlier: &Txn, later: &Txn) -> Txn {
     }
 }
 
+/// The sides of each pair, the earlier one first.
+fn earlier_first(sides: &[Side], pairs: Vec<(usize, usize)>) -> Vec<(&Side, &Side)> {
+    pairs
+        .into_iter()
+        .map(|(a, b)| (&sides[a], &sides[b]))
+        .map(|(a, b)| if b.date < a.date { (b, a) } else { (a, b) })
+        .collect()
+}
+
 /// Joins each pair of `sides` into the earlier row, and removes the later one.
 fn join(
     files: Vec<ImportFile>,
     sides: &[Side],
     pairs: Vec<(usize, usize)>,
 ) -> (Vec<ImportFile>, Vec<Transfer>) {
-    let pairs: Vec<(&Side, &Side)> = pairs
-        .into_iter()
-        .map(|(a, b)| (&sides[a], &sides[b]))
-        .map(|(a, b)| if b.date < a.date { (b, a) } else { (a, b) })
-        .collect();
+    let pairs = earlier_first(sides, pairs);
     let row = |side: &Side| &files[side.position.0].txns[side.position.1];
     let changed: HashMap<(usize, usize), Option<Txn>> = pairs
         .iter()
@@ -784,20 +789,37 @@ fn join_pairs(files: Vec<ImportFile>) -> (Vec<ImportFile>, Vec<Transfer>) {
     join(files, &sides, pairs)
 }
 
-/// Joins the transfers left to the user, when both sides are in the import:
-/// first those picked on both rows, then on one with the other uncategorized.
-fn join_picked(files: Vec<ImportFile>) -> Vec<ImportFile> {
+/// The transfers left to the user, when both sides are in the import: first
+/// those picked on both rows, then on one with the other uncategorized.
+fn picked_pairs(sides: &[Side]) -> Vec<(usize, usize)> {
     let picked = |a: &Side, b: &Side| a.picked.as_ref() == Some(&b.account);
     let both = |a: &Side, b: &Side| picked(a, b) && picked(b, a);
     let one = |a: &Side, b: &Side| {
         (picked(a, b) && b.picked.is_none()) || (picked(b, a) && a.picked.is_none())
     };
-    let join_allowed = |files: Vec<ImportFile>, allowed: &dyn Fn(&Side, &Side) -> bool| {
-        let sides = sides(&files);
-        let pairs = closest_first(candidates(&sides, allowed), |_, _| true);
-        join(files, &sides, pairs).0
-    };
-    join_allowed(join_allowed(files, &both), &one)
+    let mut pairs = closest_first(candidates(sides, both), |_, _| true);
+    let taken: HashSet<usize> = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let mut left = candidates(sides, one);
+    left.retain(|(_, a, b)| !taken.contains(a) && !taken.contains(b));
+    pairs.extend(closest_first(left, |_, _| true));
+    pairs
+}
+
+fn join_picked(files: Vec<ImportFile>) -> Vec<ImportFile> {
+    let sides = sides(&files);
+    let pairs = picked_pairs(&sides);
+    join(files, &sides, pairs).0
+}
+
+/// The (file, row) of the earlier then the later side of each transfer that
+/// `commit_import` will join. Writes nothing.
+#[tauri::command]
+pub fn picked_transfers(files: Vec<ImportFile>) -> Vec<[(usize, usize); 2]> {
+    let sides = sides(&files);
+    earlier_first(&sides, picked_pairs(&sides))
+        .into_iter()
+        .map(|(earlier, later)| [earlier.position, later.position])
+        .collect()
 }
 
 /// Sets `needs_account` and `accounts`. An account with an importer is only
@@ -1760,6 +1782,7 @@ mod tests {
             for (file, account) in picked {
                 pick(&mut files, *file, 0, account);
             }
+            assert_eq!(picked_transfers(files.clone()), [[(0, 0), (1, 0)]]);
             let ledger = books.commit(files);
             assert_eq!(ledger.txns.len(), 2, "{picked:?}");
             assert_eq!(ledger.txns[0].meta[TRANSFER_DATE], "2026-03-11");
@@ -1771,6 +1794,7 @@ mod tests {
         let (mut files, _) = books.prepare(&[(CHEQUING, &withdrawals), rows[1], rows[2]]);
         pick(&mut files, 0, 1, VISA);
         pick(&mut files, 1, 0, CHEQUING);
+        assert_eq!(picked_transfers(files.clone()), [[(0, 1), (1, 0)]]);
         let ledger = books.commit(files);
         let on_visa = |t: &&Txn| t.postings.iter().any(|p| p.account == VISA);
         assert_eq!(ledger.txns.iter().filter(on_visa).count(), 1);
@@ -1779,6 +1803,7 @@ mod tests {
         let (mut files, _) = books.prepare(&rows);
         pick(&mut files, 0, 0, VISA);
         pick(&mut files, 1, 0, SALARY);
+        assert!(picked_transfers(files.clone()).is_empty());
         assert_eq!(books.commit(files).txns.len(), 3);
     }
 
