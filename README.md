@@ -64,6 +64,14 @@ time. To run one alone:
 - `bun run test`: cargo test (not `bun test`, which is Bun's own test runner)
 - `bun run test:scripts`: the tests of `scripts` and `src`
 
+## Test builds
+
+`bun run build:dev` builds a `.deb` with a pre-release version: `0.4.3-dev.15` is 15
+commits after `v0.4.2`. Don't tag these: pushing a `v*` tag starts a release.
+
+To install a release over a test build of the same version, `apt` needs
+`--allow-downgrades`, because Debian sorts `0.4.3-dev.15` after `0.4.3`.
+
 ## Release notes
 
 `CHANGELOG.md` has one `## <version>` section per release, newest first, with plain
