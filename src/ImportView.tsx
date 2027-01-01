@@ -8,6 +8,8 @@ import Card from "react-bootstrap/Card";
 import Form from "react-bootstrap/Form";
 import Stack from "react-bootstrap/Stack";
 import Table from "react-bootstrap/Table";
+import MonthPicker from "./MonthPicker";
+import { currentMonth, shiftMonth } from "./months";
 import type { Amount, Committed, ImportFile, Ledger, Prepared } from "./types";
 
 export const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
@@ -15,13 +17,6 @@ export const fileName = (p: string) => p.split(/[\\/]/).pop();
 
 const hasNew = (f: ImportFile) =>
   f.txns.length + f.balances.length + f.prices.length > 0;
-
-/** Last month in local time, "YYYY-MM". */
-function lastMonth() {
-  const today = new Date();
-  const first = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  return `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}`;
-}
 
 /** The monthly checklist and drop card. Opens the categorize page, or writes right away if no row needs a category. */
 export default function ImportView(props: {
@@ -35,15 +30,14 @@ export default function ImportView(props: {
   const [error, setError] = useState("");
   // Separate, so preparing again never hides why a write failed.
   const [prepareError, setPrepareError] = useState("");
-  // Empty while the field is cleared or half-typed.
-  const [month, setMonth] = useState(lastMonth);
+  const [month, setMonth] = useState(() => shiftMonth(currentMonth(), -1));
   // Files and folders given so far.
   const [given, setGiven] = useState<string[]>([]);
   // Accounts ticked "No file this month".
   const [noFile, setNoFile] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!props.ledger || !month) return;
+    if (!props.ledger) return;
     let isLatest = true;
     invoke<Prepared>("prepare_import", {
       project: props.project,
@@ -128,15 +122,10 @@ export default function ImportView(props: {
     <Card>
       <Card.Header>Import</Card.Header>
       <Card.Body>
-        <Form.Group className="mb-3" controlId="import-month">
-          <Form.Label>Month</Form.Label>
-          <Form.Control
-            type="month"
-            required
-            value={month}
-            onChange={(e) => changeMonth(e.target.value)}
-          />
-        </Form.Group>
+        <div className="mb-3">
+          <div className="mb-2">Month</div>
+          <MonthPicker value={month} onChange={changeMonth} />
+        </div>
         <Card.Text>
           Drop CSV or PDF files, or folders onto the window, or{" "}
           <Button size="sm" variant="outline-primary" onClick={pick}>
