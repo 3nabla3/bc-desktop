@@ -16,6 +16,9 @@ import type { Picks } from "./suggestionQueue";
 import type { Committed, Open, Prepared, Suggestion, Txn } from "./types";
 import { type Row, useSuggestions, withPick } from "./useSuggestions";
 
+/** Where the import puts skipped rows: picking it is the same as skipping. */
+const UNCATEGORIZED = "Expenses:Uncategorized";
+
 /** Records what the model suggested, to measure its accuracy later. */
 const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
   guess
@@ -73,6 +76,8 @@ export default function CategorizeView(props: {
 
   const row = index < rows.length ? rows[index] : null;
   const categorized = Object.values(picks).filter(Boolean).length;
+  const uncategorized = Object.keys(picks).length - categorized;
+  const selected = picks[index] === null ? UNCATEGORIZED : picks[index];
 
   /** The files to write, with the picks. */
   function pickedFiles() {
@@ -130,7 +135,8 @@ export default function CategorizeView(props: {
     setFilter("");
   }
 
-  function decide(account: string | null) {
+  function decide(choice: string | null) {
+    const account = choice === UNCATEGORIZED ? null : choice;
     const newPicks = { ...picks, [index]: account };
     if (index in picks && picks[index] !== account)
       suggestions.correct(newPicks);
@@ -188,7 +194,19 @@ export default function CategorizeView(props: {
   return (
     <>
       <h2 className="h4 mb-3">Categorize</h2>
-      <ProgressBar now={(index / rows.length) * 100} className="mb-2" />
+      <ProgressBar className="mb-2">
+        <ProgressBar
+          aria-label="Categorized"
+          now={categorized}
+          max={rows.length}
+        />
+        <ProgressBar
+          aria-label="Uncategorized"
+          variant="warning"
+          now={uncategorized}
+          max={rows.length}
+        />
+      </ProgressBar>
       <p className="text-body-secondary">
         {categorized} of {rows.length} categorized
         {row && ` · Transaction ${index + 1} / ${rows.length}`}
@@ -237,9 +255,9 @@ export default function CategorizeView(props: {
                     key={account}
                     size="sm"
                     variant={
-                      picks[index] === account ? "primary" : "outline-secondary"
+                      selected === account ? "primary" : "outline-secondary"
                     }
-                    aria-pressed={picks[index] === account}
+                    aria-pressed={selected === account}
                     title={describe(account)}
                     onClick={() => decide(account)}
                   >
