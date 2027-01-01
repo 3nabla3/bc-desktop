@@ -57,6 +57,8 @@ export default function CategorizeView(props: {
   const [isFixing, setIsFixing] = useState(false);
   // The transfers picked by hand, each written as one transaction. Null until known.
   const [pairs, setPairs] = useState<Pair[] | null>(null);
+  // Recap sections showing only their heading. Kept here: opening a row unmounts the recap.
+  const [collapsed, setCollapsed] = useState<string[]>([]);
   const [picks, setPicks] = useState<Picks>({});
   // By row number: the suggestion that was ready when the row was picked or skipped.
   const [guesses, setGuesses] = useState<
@@ -133,6 +135,14 @@ export default function CategorizeView(props: {
     setIndex(number);
     setIsFixing(isFromRecap);
     setFilter("");
+  }
+
+  function toggleSection(key: string) {
+    setCollapsed(
+      collapsed.includes(key)
+        ? collapsed.filter((other) => other !== key)
+        : [...collapsed, key],
+    );
   }
 
   function decide(choice: string | null) {
@@ -273,7 +283,9 @@ export default function CategorizeView(props: {
         (pairs ? (
           <ImportRecap
             sections={recap(prepared.files, picks, pairs, props.opens)}
+            collapsed={collapsed}
             isDisabled={busy}
+            onToggle={toggleSection}
             onOpen={(number) => show(number, true)}
           />
         ) : (

@@ -12,46 +12,61 @@ const title = ({ kind, account }: Section) =>
 /** What the import writes, by picked account. Clicking a row opens it to change its pick. */
 export default function ImportRecap(props: {
   sections: Section[];
+  /** Keys of the sections showing only their heading. */
+  collapsed: string[];
   isDisabled: boolean;
+  onToggle: (key: string) => void;
   onOpen: (number: number) => void;
 }) {
   return props.sections.map((section) => {
     const { kind, account, entries, totals } = section;
+    const key = account ?? kind;
+    const isCollapsed = props.collapsed.includes(key);
     const isSkipped = kind === "uncategorized";
     return (
-      <section key={account ?? kind} className="mb-4">
+      <section key={key} className="mb-4">
         <h3 className={`h6 ${isSkipped ? "text-warning-emphasis" : ""}`}>
-          {[
-            title(section),
-            `${entries.length} transaction${entries.length > 1 ? "s" : ""}`,
-            ...totals.map(fmt),
-          ].join(" · ")}
+          <button
+            type="button"
+            className="bg-transparent border-0 p-0 text-start text-reset fw-medium"
+            aria-expanded={!isCollapsed}
+            onClick={() => props.onToggle(key)}
+          >
+            <span aria-hidden>{isCollapsed ? "▸" : "▾"} </span>
+            {[
+              title(section),
+              `${entries.length} transaction${entries.length > 1 ? "s" : ""}`,
+              ...totals.map(fmt),
+            ].join(" · ")}
+          </button>
         </h3>
         {isSkipped && (
           <p className="text-warning-emphasis">
             These go to Expenses:Uncategorized.
           </p>
         )}
-        <ListGroup>
-          {entries.map((entry, position) => {
-            const { number } = entry;
-            return number === null ? (
-              <ListGroup.Item key={position}>
-                <EntryLine entry={entry} />
-              </ListGroup.Item>
-            ) : (
-              <ListGroup.Item
-                key={position}
-                action
-                variant={isSkipped ? "warning" : undefined}
-                disabled={props.isDisabled}
-                onClick={() => props.onOpen(number)}
-              >
-                <EntryLine entry={entry} />
-              </ListGroup.Item>
-            );
-          })}
-        </ListGroup>
+        {!isCollapsed && (
+          <ListGroup>
+            {entries.map((entry, position) => {
+              const { number } = entry;
+              return number === null ? (
+                <ListGroup.Item key={position}>
+                  <EntryLine entry={entry} />
+                </ListGroup.Item>
+              ) : (
+                <ListGroup.Item
+                  key={position}
+                  action
+                  variant={isSkipped ? "warning" : undefined}
+                  disabled={props.isDisabled}
+                  onClick={() => props.onOpen(number)}
+                >
+                  <EntryLine entry={entry} />
+                </ListGroup.Item>
+              );
+            })}
+          </ListGroup>
+        )}
       </section>
     );
   });
