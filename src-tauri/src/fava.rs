@@ -13,6 +13,7 @@ use std::time::Duration;
 use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, Window, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_window_state::AppHandleExt;
 
 const FAVA_VERSION: &str = "1.31";
 const PYTHON_VERSION: &str = "3.13";
@@ -311,9 +312,11 @@ fn open_window(app: &AppHandle, port: u16, title: &str) -> Result<(), String> {
     let navigation_app = app.clone();
     let new_window_app = app.clone();
     let origin = fava.clone();
-    WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::External(fava))
+    let window = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::External(fava))
         .title(format!("{title} - Fava"))
         .inner_size(1200.0, 800.0)
+        // Shown below, so that it doesn't jump to its remembered place.
+        .visible(false)
         // Tauri's handler would keep dropped documents from reaching Fava's pages.
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
@@ -337,8 +340,14 @@ fn open_window(app: &AppHandle, port: u16, title: &str) -> Result<(), String> {
             true
         })
         .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    window
+        .show()
+        .and_then(|()| window.set_focus())
+        .map_err(|e| {
+            let _ = window.destroy();
+            e.to_string()
+        })
 }
 
 /// Kills the server, if there is one.
@@ -355,7 +364,8 @@ pub fn stop_all(app: &AppHandle) {
 fn close(app: &AppHandle) {
     stop(app);
     if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-        let _ = window.destroy();
+        // Not `destroy`, which would skip remembering whether the window is maximized.
+        let _ = window.close();
     }
 }
 
@@ -432,8 +442,13 @@ pub async fn open_fava(app: AppHandle, project: String, title: String) -> Result
     .await
 }
 
+/// Sync, so that it runs on the main thread: saving from another one can deadlock with a move or
+/// resize (tauri-apps/plugins-workspace#3594).
 #[tauri::command]
 pub fn close_fava(app: AppHandle) {
+    // On Windows, installing an update ends the app without the save on exit. A failed save
+    // must not block the update.
+    let _ = app.save_window_state(crate::WINDOW_STATE);
     close(&app);
 }
 
