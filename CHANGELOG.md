@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- Get category suggestions while importing, from an AI model on your computer (needs Ollama)
+- Review all transactions before importing them, and click one to change its category
+- Pick categories faster with buttons and a filter
+- Open .beanbook files from your file manager on Linux
+- Closing balances are saved in the month they close
+
 ## 0.4.2
 
 - Transfers between your accounts, such as credit card payments, are matched on import
