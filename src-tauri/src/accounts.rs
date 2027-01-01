@@ -7,7 +7,9 @@ use std::path::Path;
 
 const ROOTS: &[&str] = &["Assets", "Liabilities", "Equity", "Income", "Expenses"];
 
-fn valid_account(name: &str) -> bool {
+/// Whether beancount accepts this account name.
+#[tauri::command]
+pub fn valid_account(name: &str) -> bool {
     let mut parts = name.split(':');
     ROOTS.contains(&parts.next().unwrap_or(""))
         && name.contains(':')
@@ -476,6 +478,7 @@ mod tests {
             "CAD".into(),
             "2026-01-01".parse().unwrap(),
             vec![visa.clone()],
+            vec![],
             vec![],
         )
         .unwrap();

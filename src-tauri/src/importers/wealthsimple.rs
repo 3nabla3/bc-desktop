@@ -1,10 +1,38 @@
-use super::{Extracted, field};
+use super::{Extracted, RENAMED, field, suggest};
 use crate::model::{Amount, Balance, Cost, Open, Posting, Txn};
 use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 const HEADER: &str = "\"date\",\"transaction\",\"description\",\"amount\",\"balance\",\"currency\"";
+
+/// `<type>-monthly-statement-transactions-<id>-<date>.csv` -> (type as part of an account name, id).
+fn parse_name(file_name: &str) -> Option<(String, &str)> {
+    let (kind, rest) = file_name.split_once("-monthly-statement-transactions-")?;
+    let (id, _) = rest.split_once('-')?;
+    let kind = kind.replace(|c: char| !c.is_alphanumeric(), "-");
+    let mut kind = kind.trim_matches('-').chars();
+    let kind: String = kind.next()?.to_uppercase().chain(kind).collect();
+    (!id.is_empty()).then_some((kind, id))
+}
+
+pub fn detect(file_name: &str, content: &str) -> Option<Result<Open, String>> {
+    content.starts_with(HEADER).then(|| {
+        let (kind, id) = parse_name(file_name).ok_or(RENAMED)?;
+        // Rows about lent shares have the security in place of the currency.
+        let currency = csv::Reader::from_reader(content.as_bytes())
+            .into_records()
+            .filter_map(Result::ok)
+            .find(|rec| !matches!(&rec[1], "LOAN" | "RECALL"))
+            .map(|rec| rec[5].to_string());
+        Ok(suggest(
+            "wealthsimple",
+            &format!("Assets:Wealthsimple:{kind}:Cash"),
+            currency.as_deref(),
+            &[("account-id", id)],
+        ))
+    })
+}
 
 pub fn identify(file_name: &str, content: &str, open: &Open) -> bool {
     let Some(id) = open.meta.get("account-id") else {

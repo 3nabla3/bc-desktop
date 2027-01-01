@@ -1,4 +1,4 @@
-use super::{CAD, Extracted, field};
+use super::{CAD, Extracted, field, suggest};
 use crate::model::{Amount, Balance, Open, Posting, Price, Txn};
 use crate::pdf::{Word, words};
 use chrono::{Days, NaiveDate};
@@ -45,7 +45,16 @@ struct Summary {
     price: Decimal,
 }
 
+pub fn detect(_file_name: &str, content: &str) -> Option<Result<Open, String>> {
+    // No currency: the account holds fund units.
+    is_statement(content).then(|| Ok(suggest("desjardins", "Assets:Retirement:GRSP", None, &[])))
+}
+
 pub fn identify(_file_name: &str, content: &str, _open: &Open) -> bool {
+    is_statement(content)
+}
+
+fn is_statement(content: &str) -> bool {
     content.contains("desjardins.com/participant") && content.contains(TABLE)
 }
 

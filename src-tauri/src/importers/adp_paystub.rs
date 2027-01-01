@@ -1,4 +1,4 @@
-use super::{CAD, Extracted, field};
+use super::{CAD, Extracted, field, suggest};
 use crate::model::{Amount, Open, Posting, Txn};
 use crate::pdf::{Word, words};
 use chrono::NaiveDate;
@@ -43,7 +43,17 @@ fn between(row: &Row, from: f32, to: f32) -> String {
         .join(" ")
 }
 
+pub fn detect(_file_name: &str, content: &str) -> Option<Result<Open, String>> {
+    // `extract` needs a name. The real one is on the bank statement.
+    let payee = [("bank-payee", "Employer")];
+    is_stub(content).then(|| Ok(suggest("adp-paystub", "Income:Salary", Some(CAD), &payee)))
+}
+
 pub fn identify(_file_name: &str, content: &str, _open: &Open) -> bool {
+    is_stub(content)
+}
+
+fn is_stub(content: &str) -> bool {
     let lines: Vec<String> = rows(content)
         .iter()
         .map(|r| between(r, f32::MIN, f32::MAX))

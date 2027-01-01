@@ -1,4 +1,4 @@
-use super::Extracted;
+use super::{Extracted, RENAMED, suggest};
 use crate::model::{Amount, Balance, Open, Posting, Txn};
 use chrono::{Days, NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
@@ -19,6 +19,14 @@ fn parse_name(file_name: &str) -> Option<(&str, NaiveDate)> {
         && ccy.bytes().all(|b| b.is_ascii_uppercase())
         && date(start).is_some();
     ok.then_some((ccy, date(end)?))
+}
+
+pub fn detect(file_name: &str, content: &str) -> Option<Result<Open, String>> {
+    content.starts_with(HEADER).then(|| {
+        let (currency, _) = parse_name(file_name).ok_or(RENAMED)?;
+        let account = format!("Assets:Wise:{currency}");
+        Ok(suggest("wise", &account, Some(currency), &[]))
+    })
 }
 
 pub fn identify(file_name: &str, content: &str, open: &Open) -> bool {
