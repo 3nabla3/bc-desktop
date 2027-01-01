@@ -73,7 +73,7 @@ pub struct Committed {
     pub notes: Vec<String>,
 }
 
-const UNCATEGORIZED: &str = "Expenses:Uncategorized";
+pub(crate) const UNCATEGORIZED: &str = "Expenses:Uncategorized";
 /// The importer whose transactions replace the bank's row for the deposit.
 const PAY_STUBS: &str = "adp-paystub";
 /// How many days apart two statements can date the same transfer.

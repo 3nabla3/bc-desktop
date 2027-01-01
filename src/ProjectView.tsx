@@ -111,6 +111,7 @@ function OpenProject(props: ProjectViewProps) {
         <CategorizeView
           project={props.project}
           prepared={importing}
+          opens={ledger?.opens ?? []}
           onDone={committed}
           onCancel={() => setImporting(null)}
         />

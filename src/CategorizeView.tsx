@@ -8,58 +8,83 @@ import Form from "react-bootstrap/Form";
 import ProgressBar from "react-bootstrap/ProgressBar";
 import Stack from "react-bootstrap/Stack";
 import { fileName, fmt } from "./ImportView";
-import type { Committed, Prepared } from "./types";
+import SuggestedLine, { acceptedAccount, topAccounts } from "./SuggestedLine";
+import type { Picks } from "./suggestionQueue";
+import type { Committed, Open, Prepared, Suggestion, Txn } from "./types";
+import { type Row, useSuggestions, withPick } from "./useSuggestions";
 
 const ROOTS = ["Expenses", "Income", "Assets", "Liabilities"];
 
-/** One unbalanced row at a time; the last Next writes the whole import. */
+/** Records what the model suggested, to measure its accuracy later. */
+const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
+  guess
+    ? {
+        ...transaction,
+        meta: {
+          ...transaction.meta,
+          "category-guess": guess.choice,
+          "category-confidence": guess.confidence.toFixed(2),
+        },
+      }
+    : transaction;
+
+const rootOf = (account: string) => account.split(":")[0];
+
+/** One unbalanced row at a time, then an end page that writes the whole import. */
 export default function CategorizeView(props: {
   project: string;
   prepared: Prepared;
+  opens: Open[];
   onDone: (c: Committed) => void;
   onCancel: () => void;
 }) {
   const { prepared } = props;
   // Rows needing a counter-account, in file order then row order.
-  const [queue] = useState(() =>
-    prepared.files.flatMap((f) =>
-      f.txns.flatMap((t, ti) => (f.needs_account[ti] ? [{ f, t, ti }] : [])),
+  const [rows] = useState<Row[]>(() =>
+    prepared.files.flatMap((file) =>
+      file.txns.flatMap((transaction, position) =>
+        file.needs_account[position]
+          ? [{ file, transaction, accounts: file.accounts[position] }]
+          : [],
+      ),
     ),
   );
+  // Past the last row: the end page.
   const [index, setIndex] = useState(0);
-  // Chosen counter-account per row, keyed "path:row".
-  const [choices, setChoices] = useState<Record<string, string>>({});
+  const [picks, setPicks] = useState<Picks>({});
+  // By row number: the suggestion that was ready when the row was picked or skipped.
+  const [guesses, setGuesses] = useState<
+    Record<number, Suggestion | undefined>
+  >({});
+  const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const { f, t, ti } = queue[index];
-  const key = `${f.path}:${ti}`;
-  const last = index === queue.length - 1;
-  const categorized = Object.values(choices).filter(Boolean).length;
+  const suggestions = useSuggestions({
+    project: props.project,
+    rows,
+    picks,
+    onScreen: index,
+    isStopped: busy,
+  });
+
+  const row = index < rows.length ? rows[index] : null;
+  const categorized = Object.values(picks).filter(Boolean).length;
 
   async function commit() {
     // Once clicked, never again: a second click (or a failed retry) must never append twice.
     setBusy(true);
-    const files = prepared.files.map((f) => ({
-      ...f,
-      txns: f.txns.map((t, ti) => {
-        const acc = choices[`${f.path}:${ti}`];
-        return f.needs_account[ti] && acc
-          ? {
-              ...t,
-              postings: [
-                ...t.postings,
-                {
-                  account: acc,
-                  amount: null,
-                  cost: null,
-                  price: null,
-                  price_total: false,
-                },
-              ],
-            }
-          : t;
-      }),
+    const changed = new Map(
+      rows.map(({ transaction }, number) => [
+        transaction,
+        withGuess(withPick(transaction, picks[number]), guesses[number]),
+      ]),
+    );
+    const files = prepared.files.map((file) => ({
+      ...file,
+      txns: file.txns.map(
+        (transaction) => changed.get(transaction) ?? transaction,
+      ),
     }));
     try {
       props.onDone(
@@ -73,10 +98,18 @@ export default function CategorizeView(props: {
     }
   }
 
-  function next(e: React.FormEvent) {
-    e.preventDefault();
-    if (last) commit();
-    else setIndex(index + 1);
+  function show(number: number) {
+    setIndex(number);
+    setFilter("");
+  }
+
+  function decide(account: string | null) {
+    const newPicks = { ...picks, [index]: account };
+    if (index in picks && picks[index] !== account)
+      suggestions.correct(newPicks);
+    setPicks(newPicks);
+    setGuesses({ ...guesses, [index]: suggestions.answer ?? undefined });
+    show(index + 1);
   }
 
   async function cancel() {
@@ -90,77 +123,133 @@ export default function CategorizeView(props: {
     props.onCancel();
   }
 
-  const accounts = f.accounts[ti];
+  const groups = ROOTS.map((root) => ({
+    root,
+    accounts: (row?.accounts ?? []).filter(
+      (account) =>
+        rootOf(account) === root &&
+        account.toLowerCase().includes(filter.trim().toLowerCase()),
+    ),
+  })).filter((group) => group.accounts.length > 0);
+
+  function pickedByKey(key: string) {
+    if (filter.trim())
+      return key === "Enter" ? groups[0]?.accounts[0] : undefined;
+    if (key === "Enter") return acceptedAccount(suggestions.answer);
+    // Only while the filter is empty, so "401k" can be typed.
+    return !filter && ["1", "2", "3"].includes(key)
+      ? topAccounts(suggestions.answer)[Number(key) - 1]?.[0]
+      : undefined;
+  }
+
+  function pressKey(event: React.KeyboardEvent) {
+    const account = pickedByKey(event.key);
+    if (!account) return;
+    event.preventDefault();
+    // A key held down must not run through the rows.
+    if (!event.repeat) decide(account);
+  }
+
+  const describe = (account: string) =>
+    [
+      account,
+      props.opens.find((open) => open.account === account)?.meta.description,
+    ]
+      .filter(Boolean)
+      .join("\n");
 
   return (
-    <Form onSubmit={next}>
+    <>
       <h2 className="h4 mb-3">Categorize</h2>
-      <ProgressBar now={((index + 1) / queue.length) * 100} className="mb-2" />
+      <ProgressBar now={(index / rows.length) * 100} className="mb-2" />
       <p className="text-body-secondary">
-        {categorized} of {queue.length} categorized · Transaction {index + 1} /{" "}
-        {queue.length}
+        {categorized} of {rows.length} categorized
+        {row && ` · Transaction ${index + 1} / ${rows.length}`}
       </p>
       {error && <Alert variant="danger">{error}</Alert>}
-      <Card className="mb-3">
-        <Card.Body>
-          <Card.Title>
-            {[t.payee, t.narration].filter(Boolean).join(" / ")}
-          </Card.Title>
-          <Card.Text className="fs-4 mb-1">
-            {fmt(t.postings[0]?.amount ?? null)}
-          </Card.Text>
-          <Card.Text className="text-body-secondary">
-            {t.date} · {f.account} · {fileName(f.path)}
-          </Card.Text>
-        </Card.Body>
-      </Card>
-      <Form.Group className="mb-3" controlId="category">
-        <Form.Label>Category</Form.Label>
-        <Form.Select
-          key={index} // remount on each row so autoFocus refocuses it
-          autoFocus
-          value={choices[key] ?? ""}
-          onChange={(e) => setChoices({ ...choices, [key]: e.target.value })}
-          // A focused <select> doesn't submit its form on Enter by itself.
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.currentTarget.form?.requestSubmit();
-            }
-          }}
-        >
-          <option value="">(uncategorized)</option>
-          {ROOTS.map((r) => {
-            const group = accounts.filter((a) => a.split(":")[0] === r);
-            return (
-              group.length > 0 && (
-                <optgroup key={r} label={r}>
-                  {group.map((a) => (
-                    <option key={a}>{a}</option>
-                  ))}
-                </optgroup>
-              )
-            );
-          })}
-        </Form.Select>
-      </Form.Group>
+      {row && (
+        <>
+          <Card className="mb-3">
+            <Card.Body>
+              <Card.Title>
+                {[row.transaction.payee, row.transaction.narration]
+                  .filter(Boolean)
+                  .join(" / ")}
+              </Card.Title>
+              <Card.Text className="fs-4 mb-1">
+                {fmt(row.transaction.postings[0]?.amount ?? null)}
+              </Card.Text>
+              <Card.Text className="text-body-secondary">
+                {row.transaction.date} · {row.file.account} ·{" "}
+                {fileName(row.file.path)}
+              </Card.Text>
+            </Card.Body>
+          </Card>
+          <SuggestedLine
+            suggestions={suggestions}
+            rowCount={rows.length}
+            describe={describe}
+            onPick={decide}
+          />
+          <Form.Control
+            key={index} // remount on each row so autoFocus refocuses it
+            autoFocus
+            className="mb-3"
+            placeholder="Type to filter"
+            aria-label="Filter accounts"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            onKeyDown={pressKey}
+          />
+          {groups.map(({ root, accounts }) => (
+            <section key={root} className="mb-3">
+              <h3 className="h6">{root}</h3>
+              <div className="d-flex flex-wrap gap-2">
+                {accounts.map((account) => (
+                  <Button
+                    key={account}
+                    size="sm"
+                    variant={
+                      picks[index] === account ? "primary" : "outline-secondary"
+                    }
+                    aria-pressed={picks[index] === account}
+                    title={describe(account)}
+                    onClick={() => decide(account)}
+                  >
+                    {account.slice(root.length + 1)}
+                  </Button>
+                ))}
+              </div>
+            </section>
+          ))}
+        </>
+      )}
       <Stack direction="horizontal" gap={2}>
         <Button
           variant="secondary"
           disabled={index === 0 || busy}
-          onClick={() => setIndex(index - 1)}
+          onClick={() => show(index - 1)}
         >
           Back
         </Button>
-        <Button type="submit" disabled={busy}>
-          {last
-            ? `Import ${prepared.files.reduce((n, f) => n + f.txns.length, 0)} transactions`
-            : "Next"}
-        </Button>
+        {row ? (
+          <Button variant="outline-secondary" onClick={() => decide(null)}>
+            Skip
+          </Button>
+        ) : (
+          <Button onClick={commit} disabled={busy}>
+            Import{" "}
+            {prepared.files.reduce(
+              (total, file) => total + file.txns.length,
+              0,
+            )}{" "}
+            transactions
+          </Button>
+        )}
         <Button variant="outline-danger" className="ms-auto" onClick={cancel}>
           Cancel
         </Button>
       </Stack>
-    </Form>
+    </>
   );
 }
