@@ -1,365 +1,369 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
-import Alert from "react-bootstrap/Alert";
-import Button from "react-bootstrap/Button";
-import Card from "react-bootstrap/Card";
-import CloseButton from "react-bootstrap/CloseButton";
-import Form from "react-bootstrap/Form";
-import InputGroup from "react-bootstrap/InputGroup";
-import Stack from "react-bootstrap/Stack";
-import Table from "react-bootstrap/Table";
-import RootSelect from "./RootSelect";
+import { documentDir } from "@tauri-apps/api/path";
+import AccountsStep from "./AccountsStep";
+import {
+  CATALOGUE,
+  foundIn,
+  isSelected,
+  merchantsIn,
+  NO_CHOICES,
+} from "./categories";
+import CategoriesStep from "./CategoriesStep";
+import ProjectStep, { type ProjectDetails } from "./ProjectStep";
+import {
+  balanceText,
+  type Edit,
+  type Edits,
+  hasStartingBalance,
+  isCurrency,
+  isDebt,
+  negate,
+  parseAmount,
+  renameAccount,
+  unique,
+  withEdits,
+} from "./setup";
+import StatementsStep from "./StatementsStep";
+import type {
+  Importer,
+  Inspected,
+  Open,
+  Statement,
+  StatementFile,
+} from "./types";
+import { useCategorySuggestions } from "./useCategorySuggestions";
 
-type Row = {
-  type: string;
-  account: string;
-  currency: string;
-  importer: string;
-  meta: Record<string, string>;
-};
-type Category = {
-  type: string;
-  account: string;
-  description: string;
-  checked: boolean;
-};
+type Step = "statements" | "accounts" | "categories" | "project";
 
-const DEFAULT_CATEGORIES: [string, string, string][] = [
-  ["Expenses", "Groceries", "Supermarket and food shopping"],
-  ["Expenses", "Restaurants", "Eating out, coffee, delivery"],
-  ["Expenses", "Housing", "Rent, mortgage, home maintenance"],
-  ["Expenses", "Utilities", "Electricity, water, internet, phone"],
-  ["Expenses", "Transportation", "Transit, fuel, car, taxis"],
-  ["Expenses", "Health", "Pharmacy, doctor, dentist"],
-  ["Expenses", "Entertainment", "Movies, games, subscriptions"],
-  ["Expenses", "Shopping", "Clothes and household goods"],
-  ["Expenses", "Travel", "Flights, hotels"],
-  ["Expenses", "Fees", "Bank fees and interest"],
-  ["Income", "Salary", "Pay from employer"],
-  ["Income", "Interest", "Bank interest"],
-];
+const NOTHING: Inspected = { statements: [], unrecognized: [], errors: [] };
 
+/** An account whose statements can't be read. `file` is the one that made the user add it. */
+export type HandAccount = Statement & { file: string };
+
+/** Creates a project from the user's statements, in four screens. */
 export default function Wizard(props: {
-  onCreated: (project: string) => void;
+  onCreated: (project: string, setupFiles: StatementFile[]) => void;
   onCancel: () => void;
 }) {
-  const [parent, setParent] = useState("");
-  const [projectFolder, setProjectFolder] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const [currency, setCurrency] = useState("CAD");
-  const [startDate, setStartDate] = useState(
-    `${new Date().getFullYear()}-01-01`,
+  const [step, setStep] = useState<Step>("statements");
+  const [importers, setImporters] = useState<Importer[]>([]);
+
+  const [inspected, setInspected] = useState(NOTHING);
+  const [isInspecting, setIsInspecting] = useState(false);
+  const [inspectError, setInspectError] = useState("");
+  // Every file given so far, and how many times they were read.
+  const paths = useRef<string[]>([]);
+  const inspection = useRef(0);
+
+  const [byHand, setByHand] = useState<HandAccount[]>([]);
+  const handCount = useRef(0);
+  const [edits, setEdits] = useState<Edits>({});
+  // Created from a field.
+  const [created, setCreated] = useState<string[]>([]);
+  // Ids of the accounts opened once on the second screen.
+  const [seen, setSeen] = useState<string[]>([]);
+  const [nameErrors, setNameErrors] = useState<Record<string, string>>({});
+
+  const [choices, setChoices] = useState(NO_CHOICES);
+
+  const [documents, setDocuments] = useState("");
+  // Only what the user changed.
+  const [details, setDetails] = useState<Partial<ProjectDetails>>({});
+
+  const suggested = useMemo(
+    () => [...inspected.statements, ...byHand],
+    [inspected, byHand],
   );
-  const [rows, setRows] = useState<Row[]>([]);
-  const [categories, setCategories] = useState<Category[]>(
-    DEFAULT_CATEGORIES.map(([type, account, description]) => ({
-      type,
-      account,
-      description,
-      checked: true,
-    })),
+  const accounts = useMemo(
+    () => withEdits(suggested, edits),
+    [suggested, edits],
   );
-  const [importers, setImporters] = useState<[string, string[]][]>([]);
-  const [error, setError] = useState("");
+  const merchants = useMemo(() => merchantsIn(accounts), [accounts]);
+  const suggestions = useCategorySuggestions(merchants, step === "project");
 
   useEffect(() => {
-    invoke<[string, string[]][]>("importer_fields").then(setImporters);
+    invoke<Importer[]>("importer_fields").then(setImporters);
+    // Not every computer has one.
+    documentDir().then(setDocuments, () => {});
   }, []);
 
+  const page = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let current = true;
-    if (parent)
-      invoke<string | null>("project_folder", { parent, title }).then(
-        (path) => current && setProjectFolder(path),
-      );
-    return () => {
-      current = false;
-    };
-  }, [parent, title]);
+    window.scrollTo(0, 0);
+    page.current?.focus();
+  }, [step]);
 
-  const fieldsOf = (importer: string) =>
-    importers.find(([n]) => n === importer)?.[1] ?? [];
-  const setRow = (i: number, r: Partial<Row>) =>
-    setRows(rows.map((x, j) => (j === i ? { ...x, ...r } : x)));
-  const setCat = (i: number, c: Partial<Category>) =>
-    setCategories(categories.map((x, j) => (j === i ? { ...x, ...c } : x)));
-
-  async function pickFolder() {
-    const dir = await open({ directory: true });
-    if (typeof dir === "string") setParent(dir);
+  async function inspect(given: string[]) {
+    paths.current = given;
+    const count = ++inspection.current;
+    setIsInspecting(true);
+    setInspectError("");
+    try {
+      const found = await invoke<Inspected>("inspect_statements", {
+        paths: given,
+      });
+      if (count !== inspection.current) return;
+      // Folders became their files, which can be removed one by one.
+      paths.current = [
+        ...found.statements.flatMap(({ files }) => files.map((f) => f.path)),
+        ...found.unrecognized,
+        ...found.errors.map((e) => e.path),
+      ];
+      setInspected(found);
+    } catch (e) {
+      if (count === inspection.current) setInspectError(String(e));
+    }
+    if (count === inspection.current) setIsInspecting(false);
   }
 
-  async function create(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    const accounts = rows
-      .filter((r) => r.account.trim())
-      .map((r) => {
-        const meta: Record<string, string> = {};
-        if (r.importer) {
-          meta.importer = r.importer;
-          for (const f of fieldsOf(r.importer))
-            if (r.meta[f]) meta[f] = r.meta[f];
-        }
-        return {
-          date: startDate,
-          account: `${r.type}:${r.account.trim()}`,
-          currencies: r.currency ? [r.currency] : [],
-          meta,
-        };
-      });
-    const cats = categories
-      .filter((c) => c.checked && c.account.trim())
-      .map((c) => ({
-        date: startDate,
-        account: `${c.type}:${c.account.trim()}`,
-        currencies: [],
-        meta: c.description ? { description: c.description } : {},
-      }));
-    try {
-      const file = await invoke<string>("create_project", {
-        parent,
-        title,
-        currency,
-        startDate,
-        accounts,
-        categories: cats,
-      });
-      props.onCreated(file);
-    } catch (err) {
-      setError(String(err));
+  const remove = (removed: string[]) =>
+    inspect(paths.current.filter((path) => !removed.includes(path)));
+
+  const edit = (id: string, change: Edit) =>
+    setEdits((old) => ({ ...old, [id]: { ...old[id], ...change } }));
+
+  const open = (id: string) => setSeen((old) => unique([...old, id]));
+
+  function addByHand(file: string) {
+    const number = ++handCount.current;
+    const id = `hand ${number}`;
+    const account: HandAccount = {
+      id,
+      file,
+      files: [],
+      open: {
+        date: "",
+        account: `Assets:Bank${number}`,
+        currencies: ["CAD"],
+        meta: {},
+      },
+      starting_balance: null,
+      txns: [],
+    };
+    setByHand((old) => [...old, account]);
+    return id;
+  }
+
+  /** Checks the name typed for an account, then uses it. False when it can't be. */
+  async function commitName({ id, open }: Statement) {
+    const name = edits[id]?.typedName?.trim();
+    if (name === undefined) {
+      setNameErrors((old) => ({ ...old, [id]: "" }));
+      return true;
     }
+    const isTaken = accounts.some(
+      (other) => other.id !== id && other.open.account === name,
+    );
+    const error = isTaken
+      ? "Another account has this name."
+      : (await invoke<boolean>("valid_account", { name }))
+        ? ""
+        : NAME_HELP;
+    setNameErrors((old) => ({ ...old, [id]: error }));
+    if (!error)
+      setEdits((old) =>
+        // Typed again since.
+        old[id]?.typedName?.trim() === name
+          ? renameAccount(old, id, open.account, name)
+          : old,
+      );
+    return !error;
+  }
+
+  /** An account for a field, opened with the project. */
+  async function createAccount(name: string) {
+    if (!(await invoke<boolean>("valid_account", { name }))) throw NAME_HELP;
+    setCreated((old) => unique([...old, name]));
+  }
+
+  const importerOf = (open: Open) =>
+    importers.find(({ name }) => name === open.meta.importer);
+  const own = accounts.map(({ open }) => open.account);
+  const inFields = unique(
+    accounts.flatMap(({ open }) =>
+      (importerOf(open)?.fields ?? [])
+        .filter(({ kind }) => kind === "account")
+        .map(({ key }) => open.meta[key])
+        .filter(Boolean),
+    ),
+  ).filter((account) => !own.includes(account));
+
+  const balances = accounts.map((account) => ({
+    account,
+    number: hasStartingBalance(account.open)
+      ? parseAmount(balanceText(account, edits[account.id]))
+      : "",
+  }));
+  const hasBadValue = accounts.some(
+    ({ open }, position) =>
+      balances[position].number === null ||
+      open.currencies.some((currency) => !isCurrency(currency)),
+  );
+
+  async function leaveAccounts() {
+    const areNamed = await Promise.all(accounts.map(commitName));
+    // Names typed without leaving the field can also repeat each other.
+    const names = accounts.map(
+      ({ id, open }) => edits[id]?.typedName?.trim() ?? open.account,
+    );
+    const repeated = accounts.filter(
+      (_, position) => names.indexOf(names[position]) !== position,
+    );
+    setNameErrors((old) => ({
+      ...old,
+      ...Object.fromEntries(
+        repeated.map(({ id }) => [id, "Another account has this name."]),
+      ),
+    }));
+    if (areNamed.every(Boolean) && !repeated.length && !hasBadValue)
+      setStep("categories");
+  }
+
+  // Already opened by the second screen.
+  const taken = [...own, ...inFields];
+  const categories = [...CATALOGUE, ...choices.own].map((category) => ({
+    ...category,
+    account: choices.names[category.id] ?? category.id,
+  }));
+  const offered = categories.filter(({ account }) => !taken.includes(account));
+  const found = foundIn(merchants, suggestions.answers);
+
+  const dates = inspected.statements.map(({ open }) => open.date).sort();
+  const currencies = accounts.flatMap(({ open }) => open.currencies);
+  const uses = (currency: string) =>
+    currencies.filter((other) => other === currency).length;
+  const project: ProjectDetails = {
+    title: "Personal finances",
+    parent: documents,
+    currency: unique(currencies).sort((a, b) => uses(b) - uses(a))[0] ?? "CAD",
+    startDate: dates.length
+      ? `${dates[0].slice(0, 7)}-01`
+      : `${new Date().getFullYear()}-01-01`,
+    ...details,
+  };
+
+  async function create() {
+    const date = project.startDate;
+    const toOpen = (
+      account: string,
+      description?: string,
+      currencies: string[] = [],
+    ): Open => ({
+      date,
+      account,
+      currencies,
+      meta: description ? { description } : {},
+    });
+    const file = await invoke<string>("create_project", {
+      ...project,
+      accounts: [
+        ...accounts.map(({ open }) => ({
+          ...open,
+          date,
+          meta: Object.fromEntries(
+            Object.entries(open.meta)
+              .map(([key, value]) => [key, value.trim()])
+              .filter(([, value]) => value),
+          ),
+        })),
+        ...inFields.map((account) =>
+          toOpen(
+            account,
+            categories.find((category) => category.account === account)
+              ?.description,
+          ),
+        ),
+      ],
+      categories: offered
+        .filter((category) => isSelected(category, choices.touched, found))
+        .map(({ account, description }) => toOpen(account, description)),
+      balances: balances
+        .filter(({ number }) => number)
+        .map(({ account: { open }, number }) => ({
+          date,
+          account: open.account,
+          amount: {
+            number: isDebt(open) ? negate(number!) : number,
+            currency: open.currencies[0],
+          },
+        })),
+    });
+    props.onCreated(
+      file,
+      inspected.statements.flatMap(({ files }) => files),
+    );
   }
 
   return (
-    <Form onSubmit={create}>
-      <h2 className="h4 mb-3">New project</h2>
-
-      <Card className="mb-3">
-        <Card.Header>1. Parent folder</Card.Header>
-        <Card.Body>
-          <Button variant="outline-primary" onClick={pickFolder}>
-            Choose folder
-          </Button>{" "}
-          {parent || "(none)"}
-          {projectFolder && (
-            <Form.Text as="div" className="text-break">
-              The project will be created in {projectFolder}
-            </Form.Text>
+    <div ref={page} tabIndex={-1} style={{ outline: "none" }}>
+      {step === "statements" && (
+        <StatementsStep
+          importers={importers}
+          inspected={inspected}
+          byHand={byHand}
+          isInspecting={isInspecting}
+          error={inspectError}
+          onAdd={(added) => inspect(unique([...paths.current, ...added]))}
+          onRemove={remove}
+          onAddByHand={(path) => {
+            addByHand(path);
+            remove([path]);
+          }}
+          onRemoveByHand={(id) =>
+            setByHand(byHand.filter((account) => account.id !== id))
+          }
+          onCancel={props.onCancel}
+          onNext={() => setStep("accounts")}
+        />
+      )}
+      {step === "accounts" && (
+        <AccountsStep
+          accounts={accounts}
+          byHand={byHand}
+          edits={edits}
+          nameErrors={nameErrors}
+          hasErrors={hasBadValue || accounts.some(({ id }) => nameErrors[id])}
+          seen={seen}
+          importerOf={importerOf}
+          newAccounts={unique([...created, ...inFields]).filter(
+            (account) => !own.includes(account),
           )}
-        </Card.Body>
-      </Card>
-
-      <Card className="mb-3">
-        <Card.Header>2. Ledger</Card.Header>
-        <Card.Body>
-          <Form.Group className="mb-3" controlId="wizard-title">
-            <Form.Label>Title</Form.Label>
-            <Form.Control
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </Form.Group>
-          <Form.Group className="mb-3" controlId="wizard-currency">
-            <Form.Label>Main currency</Form.Label>
-            <Form.Control
-              required
-              value={currency}
-              onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-            />
-          </Form.Group>
-          <Form.Group controlId="wizard-start">
-            <Form.Label>Start date</Form.Label>
-            <Form.Control
-              type="date"
-              required
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-          </Form.Group>
-        </Card.Body>
-      </Card>
-
-      <Card className="mb-3">
-        <Card.Header>3. Asset and liability accounts</Card.Header>
-        <Card.Body>
-          <Table size="sm">
-            <thead>
-              <tr>
-                <th>Account</th>
-                <th>Currency</th>
-                <th>Importer</th>
-                <th>Importer fields</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}>
-                  <td>
-                    <InputGroup size="sm">
-                      <RootSelect
-                        roots={["Assets", "Liabilities"]}
-                        value={r.type}
-                        onChange={(type) => setRow(i, { type })}
-                      />
-                      <Form.Control
-                        aria-label="Account name"
-                        placeholder="Bank:Chequing"
-                        value={r.account}
-                        onChange={(e) => setRow(i, { account: e.target.value })}
-                      />
-                    </InputGroup>
-                  </td>
-                  <td>
-                    <Form.Control
-                      size="sm"
-                      htmlSize={5}
-                      aria-label="Currency"
-                      value={r.currency}
-                      onChange={(e) =>
-                        setRow(i, { currency: e.target.value.toUpperCase() })
-                      }
-                    />
-                  </td>
-                  <td>
-                    <Form.Select
-                      size="sm"
-                      aria-label="Importer"
-                      value={r.importer}
-                      onChange={(e) => setRow(i, { importer: e.target.value })}
-                    >
-                      <option value="">(none)</option>
-                      {importers.map(([n]) => (
-                        <option key={n}>{n}</option>
-                      ))}
-                    </Form.Select>
-                  </td>
-                  <td>
-                    {fieldsOf(r.importer).map((f) => (
-                      <Form.Control
-                        key={f}
-                        size="sm"
-                        className="mb-1"
-                        aria-label={f}
-                        placeholder={f}
-                        value={r.meta[f] ?? ""}
-                        onChange={(e) =>
-                          setRow(i, {
-                            meta: { ...r.meta, [f]: e.target.value },
-                          })
-                        }
-                      />
-                    ))}
-                  </td>
-                  <td className="align-middle">
-                    <CloseButton
-                      aria-label="Remove"
-                      onClick={() => setRows(rows.filter((_, j) => j !== i))}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-          <Button
-            variant="outline-primary"
-            size="sm"
-            onClick={() =>
-              setRows([
-                ...rows,
-                {
-                  type: "Assets",
-                  account: "",
-                  currency,
-                  importer: "",
-                  meta: {},
-                },
-              ])
-            }
-          >
-            Add account
-          </Button>
-        </Card.Body>
-      </Card>
-
-      <Card className="mb-3">
-        <Card.Header>4. Expense and income categories</Card.Header>
-        <Card.Body>
-          <Card.Text className="text-body-secondary">
-            Equity:Opening-Balances and Expenses:Uncategorized are always
-            created.
-          </Card.Text>
-          <Table size="sm">
-            <tbody>
-              {categories.map((c, i) => (
-                <tr key={i}>
-                  <td className="align-middle">
-                    <Form.Check
-                      aria-label="Include"
-                      checked={c.checked}
-                      onChange={(e) => setCat(i, { checked: e.target.checked })}
-                    />
-                  </td>
-                  <td>
-                    <InputGroup size="sm">
-                      <RootSelect
-                        roots={["Expenses", "Income"]}
-                        value={c.type}
-                        onChange={(type) => setCat(i, { type })}
-                      />
-                      <Form.Control
-                        aria-label="Category name"
-                        value={c.account}
-                        onChange={(e) => setCat(i, { account: e.target.value })}
-                      />
-                    </InputGroup>
-                  </td>
-                  <td>
-                    <Form.Control
-                      size="sm"
-                      aria-label="Description"
-                      value={c.description}
-                      onChange={(e) =>
-                        setCat(i, { description: e.target.value })
-                      }
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-          <Button
-            variant="outline-primary"
-            size="sm"
-            onClick={() =>
-              setCategories([
-                ...categories,
-                {
-                  type: "Expenses",
-                  account: "",
-                  description: "",
-                  checked: true,
-                },
-              ])
-            }
-          >
-            Add category
-          </Button>
-        </Card.Body>
-      </Card>
-
-      {error && <Alert variant="danger">{error}</Alert>}
-      <Stack direction="horizontal" gap={2}>
-        <Button type="submit" disabled={!parent}>
-          Create project
-        </Button>
-        <Button variant="secondary" onClick={props.onCancel}>
-          Cancel
-        </Button>
-      </Stack>
-    </Form>
+          onOpen={open}
+          onEdit={edit}
+          onNamed={commitName}
+          onCreate={createAccount}
+          onAddByHand={() => addByHand("")}
+          onBack={() => setStep("statements")}
+          onNext={leaveAccounts}
+        />
+      )}
+      {step === "categories" && (
+        <CategoriesStep
+          categories={offered}
+          taken={taken}
+          found={found}
+          choices={choices}
+          merchantCount={merchants.length}
+          suggestions={suggestions}
+          onChange={setChoices}
+          onBack={() => setStep("accounts")}
+          onNext={() => setStep("project")}
+        />
+      )}
+      {step === "project" && (
+        <ProjectStep
+          project={project}
+          oldest={dates[0]}
+          onChange={(change) => setDetails({ ...details, ...change })}
+          onBack={() => setStep("categories")}
+          onCancel={props.onCancel}
+          onCreate={create}
+        />
+      )}
+    </div>
   );
 }
+
+export const NAME_HELP =
+  "Start with Assets, Liabilities, Equity, Income or Expenses, then a colon and a name. Start each part with a capital letter or number, and use - instead of spaces.";

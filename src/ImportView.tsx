@@ -23,16 +23,20 @@ export default function ImportView(props: {
   project: string;
   /** Null until loaded. Each new one prepares again. */
   ledger: Ledger | null;
+  /** To start with, instead of last month without files. */
+  start: { month: string; paths: string[] } | null;
   onImport: (prepared: Prepared) => void;
-  onCommitted: (c: Committed) => void;
+  onCommitted: (c: Committed, files: ImportFile[]) => void;
 }) {
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [error, setError] = useState("");
   // Separate, so preparing again never hides why a write failed.
   const [prepareError, setPrepareError] = useState("");
-  const [month, setMonth] = useState(() => shiftMonth(currentMonth(), -1));
+  const [month, setMonth] = useState(
+    () => props.start?.month ?? shiftMonth(currentMonth(), -1),
+  );
   // Files and folders given so far.
-  const [given, setGiven] = useState<string[]>([]);
+  const [given, setGiven] = useState<string[]>(props.start?.paths ?? []);
   // Accounts ticked "No file this month".
   const [noFile, setNoFile] = useState<string[]>([]);
 
@@ -106,6 +110,7 @@ export default function ImportView(props: {
           project: props.project,
           files: prepared.files,
         }),
+        prepared.files,
       );
     } catch (err) {
       setError(String(err));

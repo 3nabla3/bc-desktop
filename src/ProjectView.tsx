@@ -13,9 +13,22 @@ import AccountModal from "./AccountModal";
 import CategorizeView from "./CategorizeView";
 import ImportView from "./ImportView";
 import ReportsCard from "./ReportsCard";
-import type { Committed, Ledger, Open, Prepared } from "./types";
+import SetupFiles from "./SetupFiles";
+import type {
+  Committed,
+  ImportFile,
+  Ledger,
+  Open,
+  Prepared,
+  StatementFile,
+} from "./types";
 
-type ProjectViewProps = { project: string; onClose: () => void };
+type ProjectViewProps = {
+  project: string;
+  /** Dropped in the setup, if the project was just created. */
+  setupFiles: StatementFile[];
+  onClose: () => void;
+};
 
 /** Keyed, so switching projects closes the old one completely and starts afresh. */
 export default function ProjectView(props: ProjectViewProps) {
@@ -32,6 +45,15 @@ function OpenProject(props: ProjectViewProps) {
   // Set while the categorize page is shown instead of the dashboard.
   const [importing, setImporting] = useState<Prepared | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
+  // Those still to import.
+  const [setupFiles, setSetupFiles] = useState(props.setupFiles);
+  // What the Import card starts with. A new `key` starts it again.
+  const [importStart, setImportStart] = useState<{
+    key: number;
+    month: string;
+    paths: string[];
+  } | null>(null);
+  const importCard = useRef<HTMLDivElement>(null);
 
   const projectClosed = useRef(false);
   // Goes up on each load and each new ledger, so a slow load can't replace a newer ledger.
@@ -79,8 +101,23 @@ function OpenProject(props: ProjectViewProps) {
     };
   }, [props.project]);
 
-  function committed(c: Committed) {
+  function startImport(month: string, paths: string[]) {
+    setImportStart((old) => ({ key: (old?.key ?? 0) + 1, month, paths }));
+    importCard.current?.scrollIntoView();
+  }
+
+  function committed(c: Committed, files: ImportFile[]) {
     setImporting(null);
+    setImportStart(null);
+    const imported = new Set(files.map((file) => file.path));
+    const months = setupFiles
+      .filter((file) => file.months.length === 1 && imported.has(file.path))
+      .map((file) => file.months[0]);
+    setSetupFiles(
+      setupFiles.filter(
+        (file) => file.months.length > 1 || !months.includes(file.months[0]),
+      ),
+    );
     showLedger(c.ledger);
     setNotes(c.notes);
   }
@@ -112,7 +149,7 @@ function OpenProject(props: ProjectViewProps) {
           project={props.project}
           prepared={importing}
           opens={ledger?.opens ?? []}
-          onDone={committed}
+          onDone={(c) => committed(c, importing.files)}
           onCancel={() => setImporting(null)}
         />
         {reportsCard}
@@ -169,6 +206,13 @@ function OpenProject(props: ProjectViewProps) {
         </Alert>
       )}
 
+      <SetupFiles
+        files={setupFiles}
+        isFirst={setupFiles.length === props.setupFiles.length}
+        onImport={startImport}
+        onDismiss={() => setSetupFiles([])}
+      />
+
       {reportsCard}
 
       <Card className="mb-4">
@@ -215,12 +259,16 @@ function OpenProject(props: ProjectViewProps) {
         </Table>
       </Card>
 
-      <ImportView
-        project={props.project}
-        ledger={ledger}
-        onImport={setImporting}
-        onCommitted={committed}
-      />
+      <div ref={importCard}>
+        <ImportView
+          key={importStart?.key}
+          project={props.project}
+          ledger={ledger}
+          start={importStart}
+          onImport={setImporting}
+          onCommitted={committed}
+        />
+      </div>
 
       {modal && (
         <AccountModal
