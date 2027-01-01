@@ -5,8 +5,9 @@ import Button from "react-bootstrap/Button";
 import Form from "react-bootstrap/Form";
 import InputGroup from "react-bootstrap/InputGroup";
 import Modal from "react-bootstrap/Modal";
+import ImporterFields from "./ImporterFields";
 import RootSelect from "./RootSelect";
-import type { Ledger, Open } from "./types";
+import type { Importer, Ledger, Open } from "./types";
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local time
 
@@ -14,11 +15,15 @@ const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local ti
 export default function AccountModal(props: {
   project: string;
   editing: Open | null;
+  /** The open accounts, for the importer fields. */
+  opens: Open[];
   onClose: () => void;
+  /** Another account was opened from here: the window stays. */
+  onAccountAdded: (ledger: Ledger) => void;
   onSaved: (ledger: Ledger) => void;
 }) {
   const { editing } = props;
-  const [importers, setImporters] = useState<[string, string[]][]>([]);
+  const [importers, setImporters] = useState<Importer[]>([]);
   const [root, setRoot] = useState(editing?.account.split(":")[0] ?? "Assets");
   const [account, setAccount] = useState(
     editing?.account.split(":").slice(1).join(":") ?? "",
@@ -35,12 +40,24 @@ export default function AccountModal(props: {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    invoke<[string, string[]][]>("importer_fields").then(setImporters);
+    invoke<Importer[]>("importer_fields").then(setImporters);
   }, []);
 
   const fieldsOf = (name: string | undefined) =>
-    importers.find(([n]) => n === name)?.[1] ?? [];
+    importers.find((known) => known.name === name)?.fields ?? [];
   const importerFields = fieldsOf(importer);
+
+  const accounts = props.opens.map((open) => open.account);
+
+  async function createAccount(name: string) {
+    if (accounts.includes(name)) return;
+    props.onAccountAdded(
+      await invoke<Ledger>("add_account", {
+        project: props.project,
+        open: { date, account: name, currencies: [], meta: {} },
+      }),
+    );
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -50,15 +67,15 @@ export default function AccountModal(props: {
     for (const k of [
       "description",
       "importer",
-      ...fieldsOf(editing?.meta.importer),
+      ...fieldsOf(editing?.meta.importer).map(({ key }) => key),
     ])
       delete meta[k];
     // shortcut: trimming re-quotes an untouched value that has edge spaces; compare untrimmed if that matters.
     if (description.trim()) meta.description = description.trim();
     if (importer) {
       meta.importer = importer;
-      for (const f of importerFields)
-        if (fields[f]?.trim()) meta[f] = fields[f].trim();
+      for (const { key } of importerFields)
+        if (fields[key]?.trim()) meta[key] = fields[key].trim();
     }
     const open: Open = {
       date,
@@ -150,20 +167,22 @@ export default function AccountModal(props: {
               onChange={(e) => setImporter(e.target.value)}
             >
               <option value="">(none)</option>
-              {importers.map(([n]) => (
-                <option key={n}>{n}</option>
+              {importers.map(({ name, label }) => (
+                <option key={name} value={name}>
+                  {label}
+                </option>
               ))}
             </Form.Select>
           </Form.Group>
-          {importerFields.map((f) => (
-            <Form.Group key={f} className="mb-3" controlId={`account-${f}`}>
-              <Form.Label>{f}</Form.Label>
-              <Form.Control
-                value={fields[f] ?? ""}
-                onChange={(e) => setFields({ ...fields, [f]: e.target.value })}
-              />
-            </Form.Group>
-          ))}
+          <ImporterFields
+            idPrefix="account"
+            fields={importerFields}
+            values={fields}
+            canBeEmpty
+            groups={[{ label: "Your accounts", accounts }]}
+            onChange={(key, value) => setFields({ ...fields, [key]: value })}
+            onCreate={createAccount}
+          />
         </Modal.Body>
         <Modal.Footer>
           <Button variant="secondary" onClick={props.onClose}>

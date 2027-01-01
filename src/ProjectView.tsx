@@ -226,6 +226,8 @@ function OpenProject(props: ProjectViewProps) {
         <AccountModal
           project={props.project}
           editing={modal.editing}
+          opens={ledger?.opens ?? []}
+          onAccountAdded={showLedger}
           onClose={() => setModal(null)}
           onSaved={(l) => {
             showLedger(l);
