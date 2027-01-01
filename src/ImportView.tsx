@@ -16,16 +16,11 @@ export const fileName = (p: string) => p.split(/[\\/]/).pop();
 const hasNew = (f: ImportFile) =>
   f.txns.length + f.balances.length + f.prices.length > 0;
 
-/** The current month and the 23 before it, newest first. */
-function lastMonths() {
+/** Last month in local time, "YYYY-MM". */
+function lastMonth() {
   const today = new Date();
-  return Array.from({ length: 24 }, (_, i) => {
-    const first = new Date(today.getFullYear(), today.getMonth() - i, 1);
-    return {
-      value: `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}`,
-      label: first.toLocaleDateString("en", { month: "long", year: "numeric" }),
-    };
-  });
+  const first = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  return `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}`;
 }
 
 /** The monthly checklist and drop card. Opens the categorize page, or writes right away if no row needs a category. */
@@ -40,15 +35,15 @@ export default function ImportView(props: {
   const [error, setError] = useState("");
   // Separate, so preparing again never hides why a write failed.
   const [prepareError, setPrepareError] = useState("");
-  const [months] = useState(lastMonths);
-  const [month, setMonth] = useState(months[1].value);
+  // Empty while the field is cleared or half-typed.
+  const [month, setMonth] = useState(lastMonth);
   // Files and folders given so far.
   const [given, setGiven] = useState<string[]>([]);
   // Accounts ticked "No file this month".
   const [noFile, setNoFile] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!props.ledger) return;
+    if (!props.ledger || !month) return;
     let isLatest = true;
     invoke<Prepared>("prepare_import", {
       project: props.project,
@@ -87,6 +82,7 @@ export default function ImportView(props: {
     setNoFile([]);
     // The old month's files must not be importable while the new one is prepared.
     setPrepared(null);
+    setPrepareError("");
   }
 
   useEffect(() => {
@@ -134,16 +130,12 @@ export default function ImportView(props: {
       <Card.Body>
         <Form.Group className="mb-3" controlId="import-month">
           <Form.Label>Month</Form.Label>
-          <Form.Select
+          <Form.Control
+            type="month"
+            required
             value={month}
             onChange={(e) => changeMonth(e.target.value)}
-          >
-            {months.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </Form.Select>
+          />
         </Form.Group>
         <Card.Text>
           Drop CSV or PDF files, or folders onto the window, or{" "}
