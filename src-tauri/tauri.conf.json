@@ -41,7 +41,19 @@
         "mimeType": "application/x-beanbook",
         "role": "Editor"
       }
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/mime/packages/beanbook.xml": "beanbook-mime.xml"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/share/mime/packages/beanbook.xml": "beanbook-mime.xml"
+        }
+      }
+    }
   },
   "plugins": {
     "updater": {
