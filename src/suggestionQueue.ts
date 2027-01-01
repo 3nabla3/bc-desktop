@@ -19,6 +19,9 @@ export const EMPTY_QUEUE: Queue = { answers: {}, running: null };
 export const identity = (transaction: Txn) =>
   JSON.stringify([transaction.payee ?? "", transaction.narration]);
 
+/** On the answer's confidence, not on the top probability. */
+export const isConfident = (answer: Suggestion) => answer.confidence >= 0.85;
+
 /** The identical row before `row`, -1 if none. */
 const previous = (identities: string[], row: number) =>
   row === 0 ? -1 : identities.lastIndexOf(identities[row], row - 1);

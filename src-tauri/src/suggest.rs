@@ -27,6 +27,12 @@ const INSTRUCTIONS: &str = "This transaction is from the statement of my account
     my_past_choices shows how I categorized earlier transactions with the same description; \
     follow them unless this one is clearly different. Which account does it belong to?";
 
+/// The choice for money moved between the user's own accounts.
+const TRANSFER: &str = "Transfer";
+const CATEGORY_INSTRUCTIONS: &str = "This transaction is from the statement of my account \
+    statement_account. Merchant names are often abbreviated, truncated or in French. \
+    Which category does it belong to?";
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -86,6 +92,19 @@ pub async fn suggest(
         Some(body) => ask(OLLAMA, &body, TIMEOUT).await.map(Some),
         None => Ok(None),
     }
+}
+
+/// Sorts a transaction of the statement of `account` into `categories` (name, description), or
+/// "Transfer". For setup, before a project exists.
+#[tauri::command]
+pub async fn suggest_category(
+    transaction: Txn,
+    account: String,
+    categories: BTreeMap<String, String>,
+) -> Result<Suggestion, SuggestError> {
+    let body = category_body(&transaction, &account, categories)
+        .ok_or_else(|| SuggestError::Failed("The transaction has no amount.".into()))?;
+    ask(OLLAMA, &body, TIMEOUT).await
 }
 
 /// Without a proxy, so transactions can't leave the machine.
@@ -222,6 +241,22 @@ fn describe(transaction: &Txn) -> Map<String, Value> {
         .collect()
 }
 
+/// `describe`, with the amount and its direction. None without an amount.
+fn describe_with_amount(transaction: &Txn) -> Option<Map<String, Value>> {
+    let amount = transaction.postings.first()?.amount.as_ref()?;
+    let kind = match amount.number.is_sign_negative() {
+        true => "money out",
+        false => "money in",
+    };
+    let mut described = describe(transaction);
+    described.insert("kind".into(), kind.into());
+    described.insert(
+        "amount".into(),
+        format!("{} {}", amount.number.abs(), amount.currency).into(),
+    );
+    Some(described)
+}
+
 /// How the last transactions like this one were categorized, most recent last.
 fn past_choices(
     ledger: &Ledger,
@@ -275,21 +310,10 @@ fn request_body(
         .iter()
         .map(|account| (*account, description(account)))
         .collect();
-    let amount = transaction.postings.first()?.amount.as_ref()?;
-    let kind = match amount.number.is_sign_negative() {
-        true => "money out",
-        false => "money in",
-    };
-    let mut described = describe(transaction);
-    described.insert("kind".into(), kind.into());
-    described.insert(
-        "amount".into(),
-        format!("{} {}", amount.number.abs(), amount.currency).into(),
-    );
     Some(json!({
         "model": MODEL,
         "state": {
-            "transaction": described,
+            "transaction": describe_with_amount(transaction)?,
             "statement_account": { "name": account, "description": description(account) },
             "my_past_choices": past_choices(ledger, transaction, &accounts, picks),
         },
@@ -298,6 +322,32 @@ fn request_body(
                 "type": "choice",
                 "instructions": INSTRUCTIONS,
                 "criteria": criteria,
+            },
+        },
+    }))
+}
+
+/// None when the transaction has no amount.
+fn category_body(
+    transaction: &Txn,
+    account: &str,
+    mut categories: BTreeMap<String, String>,
+) -> Option<Value> {
+    categories.insert(
+        TRANSFER.into(),
+        "Money moved between my own accounts, such as a credit card payment".into(),
+    );
+    Some(json!({
+        "model": MODEL,
+        "state": {
+            "transaction": describe_with_amount(transaction)?,
+            "statement_account": account,
+        },
+        "questions": {
+            "category": {
+                "type": "choice",
+                "instructions": CATEGORY_INSTRUCTIONS,
+                "criteria": categories,
             },
         },
     }))
@@ -489,6 +539,34 @@ mod tests {
         assert_eq!(body["state"]["transaction"]["description"], "SHOP");
 
         assert_eq!(build(&current, &names(&[import::UNCATEGORIZED])), None);
+    }
+
+    #[test]
+    fn builds_the_category_request() {
+        let categories = BTreeMap::from([("Expenses:Food".into(), "Groceries".into())]);
+        let mut current = transaction(20, None, "SHOP", &[]);
+        let body = category_body(&current, "Liabilities:Visa", categories.clone()).unwrap();
+        assert_eq!(body["model"], MODEL);
+        assert_eq!(
+            body["state"],
+            json!({
+                "transaction": {
+                    "merchant": "SHOP", "location": "",
+                    "kind": "money out", "amount": "12.50 CAD",
+                },
+                "statement_account": "Liabilities:Visa",
+            })
+        );
+        let question = &body["questions"]["category"];
+        assert_eq!(question["type"], "choice");
+        assert_eq!(question["criteria"]["Expenses:Food"], "Groceries");
+        assert!(question["criteria"][TRANSFER].is_string());
+
+        current.postings[0].amount = None;
+        assert_eq!(
+            category_body(&current, "Liabilities:Visa", categories),
+            None
+        );
     }
 
     #[test]

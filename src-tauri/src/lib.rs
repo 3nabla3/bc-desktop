@@ -82,6 +82,7 @@ pub fn run() {
             suggest::suggestion_status,
             suggest::download_model,
             suggest::suggest,
+            suggest::suggest_category,
             terminal::open_terminal,
             fava::fava_installed,
             fava::install_fava,
