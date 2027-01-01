@@ -935,10 +935,15 @@ fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result
                 t.postings.push(Posting::new(UNCATEGORIZED, None));
                 t.flag = '!';
             }
-            entries.push((t.date, t.to_beancount()));
+            entries.push((t.date, t.date, t.to_beancount()));
         }
-        entries.extend(f.balances.iter().map(|b| (b.date, b.to_beancount())));
-        entries.extend(f.prices.iter().map(|p| (p.date, p.to_beancount())));
+        // Beancount checks a balance at the start of its day: it closes the day before.
+        entries.extend(
+            f.balances
+                .iter()
+                .map(|b| (b.date, b.date - TimeDelta::days(1), b.to_beancount())),
+        );
+        entries.extend(f.prices.iter().map(|p| (p.date, p.date, p.to_beancount())));
         let prices = match f.prices.len() {
             0 => String::new(),
             n => format!(", {n} prices"),
@@ -962,14 +967,18 @@ fn docs_dir(main: &Path, ledger: &Ledger) -> PathBuf {
     ledger_dir(main).join(ledger.documents.as_deref().unwrap_or("documents"))
 }
 
-/// Append entries to `journals/YYYY/YYYY-MM.beancount` (next to the main
-/// ledger), sorted by date, one append per month. A new month file gets its
+/// Append entries (date, day whose month file they go in, text) to
+/// `journals/YYYY/YYYY-MM.beancount` (next to the main ledger), sorted by
+/// date, one append per month. A new month file gets its
 /// `include` appended to the main ledger unless it already has it (checked
 /// on the text, so a month file whose include failed gets it next time).
-fn write_journals(main: &Path, mut entries: Vec<(NaiveDate, String)>) -> std::io::Result<()> {
+fn write_journals(
+    main: &Path,
+    mut entries: Vec<(NaiveDate, NaiveDate, String)>,
+) -> std::io::Result<()> {
     entries.sort_by_key(|e| e.0);
     let mut months: BTreeMap<String, String> = BTreeMap::new();
-    for (d, text) in entries {
+    for (_, d, text) in entries {
         let body = months
             .entry(format!(
                 "journals/{}/{}.beancount",
@@ -1168,6 +1177,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&archived).unwrap(), "kept");
         assert!(notes.iter().any(|n| n.starts_with("already archived")));
     }
+
+    #[test]
+    fn closing_balance_goes_in_the_month_it_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("ledger.beancount");
+        std::fs::write(&main, "").unwrap();
+        let src = dir.path().join("in.csv");
+        std::fs::write(&src, "a,b\n").unwrap();
+        let date = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        for (last_day, closing, month) in [
+            (date(2026, 10, 31), date(2026, 11, 1), "2026-10"),
+            (date(2026, 12, 31), date(2027, 1, 1), "2026-12"),
+        ] {
+            let mut f = file(&src, vec![txn(last_day, -500, 2)]);
+            f.balances[0].date = closing;
+            commit(&main, &Ledger::default(), &[f]).unwrap();
+            let journal = dir.path().join(format!("journals/2026/{month}.beancount"));
+            assert_eq!(
+                std::fs::read_to_string(journal).unwrap(),
+                format!(
+                    "{last_day} ! \"row -500\"\n  Assets:Bank  -5 CAD\n  Expenses:Uncategorized\n\n\
+                     {closing} balance Assets:Bank  12.34 CAD\n"
+                )
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&main).unwrap(),
+            "include \"journals/2026/2026-10.beancount\"\n\ninclude \"journals/2026/2026-12.beancount\"\n"
+        );
+        assert!(!dir.path().join("journals/2026/2026-11.beancount").exists());
+        assert!(!dir.path().join("journals/2027").exists());
+    }
+
     #[test]
     fn import_statement_files_walks_folders() {
         let dir = tempfile::tempdir().unwrap();
