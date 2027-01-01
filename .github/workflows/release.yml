@@ -53,6 +53,8 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - run: bun run test:scripts
+
       # Every cargo build needs the uv binary
       - run: bun run fetch-uv
 
