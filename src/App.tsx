@@ -64,27 +64,29 @@ function App() {
   }, []);
 
   return (
-    <Container as="main" className="py-4">
-      {screen.kind === "start" && (
-        <StartScreen
-          message={screen.message}
-          onOpen={openProject}
-          onNew={() => setScreen({ kind: "wizard" })}
-        />
-      )}
-      {screen.kind === "wizard" && (
-        <Wizard
-          onCreated={openProject}
-          onCancel={() => setScreen({ kind: "start" })}
-        />
-      )}
-      {screen.kind === "project" && (
-        <ProjectView project={screen.project} onClose={closeProject} />
-      )}
-      <small className="position-fixed bottom-0 start-0 m-2 text-body-secondary">
+    <div className="d-flex flex-column min-vh-100">
+      <Container as="main" className="py-4">
+        {screen.kind === "start" && (
+          <StartScreen
+            message={screen.message}
+            onOpen={openProject}
+            onNew={() => setScreen({ kind: "wizard" })}
+          />
+        )}
+        {screen.kind === "wizard" && (
+          <Wizard
+            onCreated={openProject}
+            onCancel={() => setScreen({ kind: "start" })}
+          />
+        )}
+        {screen.kind === "project" && (
+          <ProjectView project={screen.project} onClose={closeProject} />
+        )}
+      </Container>
+      <footer className="mt-auto px-2 pb-2 small text-body-secondary">
         v{version}
-      </small>
-    </Container>
+      </footer>
+    </div>
   );
 }
 
