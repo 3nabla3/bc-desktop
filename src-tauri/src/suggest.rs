@@ -580,11 +580,18 @@ mod tests {
     fn explains_a_stopped_or_slow_ollama() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        // Connects, but nobody answers.
-        let run = || block_on(ask(&base, &json!({}), Duration::from_millis(100)));
+        let run = |timeout| block_on(ask(&base, &json!({}), timeout));
         let failed = |text: &str| Err(SuggestError::Failed(text.into()));
-        assert_eq!(run(), failed("Ollama took too long to answer."));
+        // Connects, but nobody answers.
+        assert_eq!(
+            run(Duration::from_millis(100)),
+            failed("Ollama took too long to answer.")
+        );
         drop(listener);
-        assert_eq!(run(), failed("Ollama isn't running."));
+        // Windows retries a refused connection for about 2 seconds.
+        assert_eq!(
+            run(Duration::from_secs(10)),
+            failed("Ollama isn't running.")
+        );
     }
 }
