@@ -50,6 +50,16 @@ description. Descriptions make better suggestions.
 A transaction whose suggestion was ready when you picked keeps it in `category-guess` and
 `category-confidence`, to compare with what you picked.
 
+## Rules
+
+While you categorize, tick "Always use this account for …" (or press Alt+A) before you
+pick, and the pick becomes a rule. Other rows with exactly the same payee and description,
+in this import and the next ones, are filed without asking. The recap marks them "Rule",
+and you can open them there to change them.
+
+Rules are saved when you click Import, in the project's `.beanbook` file. The project page
+lists them. Removing one there doesn't change transactions already imported.
+
 ## Bundled uv
 
 The app ships [uv](https://docs.astral.sh/uv/), which installs Fava on first use.

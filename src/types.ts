@@ -38,6 +38,9 @@ export type Ledger = {
   errors: string[];
 };
 
+// Mirrors src-tauri/src/project.rs. Files the rows with exactly this payee and description.
+export type Rule = { payee?: string; description: string; account: string };
+
 // Mirrors src-tauri/src/import.rs.
 export type ImportFile = {
   path: string;
@@ -73,6 +76,8 @@ export type Prepared = {
   errors: string[];
   transfers: Transfer[];
   checklist: ChecklistItem[];
+  // The project's.
+  rules: Rule[];
 };
 // A dropped file and the months ("YYYY-MM") it has rows in, oldest first.
 export type StatementFile = { path: string; months: string[] };

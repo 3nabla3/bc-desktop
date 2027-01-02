@@ -23,6 +23,8 @@ export default function ImportView(props: {
   project: string;
   /** Null until loaded. Each new one prepares again. */
   ledger: Ledger | null;
+  /** Changes when a rule is removed, which prepares again. */
+  removedRules: number;
   /** To start with, instead of last month without files. */
   start: { month: string; paths: string[] } | null;
   onImport: (prepared: Prepared) => void;
@@ -39,6 +41,9 @@ export default function ImportView(props: {
   const [given, setGiven] = useState<string[]>(props.start?.paths ?? []);
   // Accounts ticked "No file this month".
   const [noFile, setNoFile] = useState<string[]>([]);
+
+  // Not importable until prepared again: that would save the removed rule back.
+  useEffect(() => setPrepared(null), [props.removedRules]);
 
   useEffect(() => {
     if (!props.ledger) return;
@@ -60,7 +65,7 @@ export default function ImportView(props: {
     return () => {
       isLatest = false;
     };
-  }, [props.project, props.ledger, month, given]);
+  }, [props.project, props.ledger, props.removedRules, month, given]);
 
   // Old paths stay first, so dedup leaves the rows already shown unchanged.
   // Always a new array: dropping a file again reads it again.

@@ -1,3 +1,4 @@
+import Badge from "react-bootstrap/Badge";
 import ListGroup from "react-bootstrap/ListGroup";
 import { fmt } from "./ImportView";
 import type { Entry, Section } from "./recap";
@@ -73,7 +74,7 @@ export default function ImportRecap(props: {
 }
 
 function EntryLine({ entry }: { entry: Entry }) {
-  const { number, transaction, account, other } = entry;
+  const { number, transaction, account, other, isByRule } = entry;
   const accounts =
     number === null
       ? transaction.postings.map((posting) => posting.account)
@@ -83,6 +84,11 @@ function EntryLine({ entry }: { entry: Entry }) {
       <span className="text-nowrap">{transaction.date}</span>
       <span className="flex-grow-1 text-break">
         {[transaction.payee, transaction.narration].filter(Boolean).join(" / ")}
+        {isByRule && (
+          <Badge bg="secondary" className="ms-2">
+            Rule
+          </Badge>
+        )}
         <small className="d-block opacity-75">
           {[...new Set(accounts)].join(", ")}
         </small>

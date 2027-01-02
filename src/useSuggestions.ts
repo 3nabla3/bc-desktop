@@ -100,8 +100,10 @@ export function useSuggestions(props: {
     readyCount: Object.keys(queue.answers).length,
     check,
     retry: () => setFailure(""),
-    /** Call when the pick of the row on screen changes, with the new picks. */
-    correct: (newPicks: Picks) =>
-      setQueue((current) => corrected(identities, newPicks, current, onScreen)),
+    /** Call when the pick or the rule of the row on screen changes, with the new picks. */
+    correct: (newPicks: Picks, isRuleChanged: boolean) =>
+      setQueue((current) =>
+        corrected(identities, newPicks, current, onScreen, isRuleChanged),
+      ),
   };
 }
