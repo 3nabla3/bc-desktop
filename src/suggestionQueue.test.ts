@@ -78,6 +78,13 @@ test("a correction asks later identical rows without a pick again", () => {
   expect(nextRow(identities, picks, queue, 1)).toBe(3);
 });
 
+test("a changed rule asks every identical row without a pick again", () => {
+  const picks = { 1: null, 2: "Expenses:Food" };
+  const answers = withAnswers(0, 1, 2, 3);
+  const queue = corrected(identities, picks, answers, 3, true);
+  expect(Object.keys(queue.answers)).toEqual(["1", "2"]);
+});
+
 test("a correction drops the answer still on its way", () => {
   const picks = { 0: "Expenses:Food", 1: null, 2: "Expenses:Food" };
   const running = { row: 3, isStale: false };

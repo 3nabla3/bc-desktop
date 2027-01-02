@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import Alert from "react-bootstrap/Alert";
@@ -11,6 +11,13 @@ import Stack from "react-bootstrap/Stack";
 import ImportRecap from "./ImportRecap";
 import { fileName, fmt } from "./ImportView";
 import { type Pair, recap, ROOTS, rootOf } from "./recap";
+import {
+  filedByRules,
+  rowToShow,
+  ruleFor,
+  withoutRule,
+  withRule,
+} from "./rules";
 import SuggestedLine, { acceptedAccount, topAccounts } from "./SuggestedLine";
 import type { Picks } from "./suggestionQueue";
 import type { Committed, Open, Prepared, Suggestion, Txn } from "./types";
@@ -51,20 +58,31 @@ export default function CategorizeView(props: {
       ),
     ),
   );
+  // By row: picked or skipped by the user, which wins over a rule.
+  const [handPicks, setHandPicks] = useState<Picks>({});
+  // Saved on import only.
+  const [rules, setRules] = useState(prepared.rules);
+  const filed = useMemo(
+    () => filedByRules(rows, rules, handPicks),
+    [rows, rules, handPicks],
+  );
+  const picks: Picks = { ...filed, ...handPicks };
   // Past the last row: the recap.
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => rowToShow(filed, -1, 1));
   // The row on screen was opened from the recap, and leads back to it.
   const [isFixing, setIsFixing] = useState(false);
   // The transfers picked by hand, each written as one transaction. Null until known.
   const [pairs, setPairs] = useState<Pair[] | null>(null);
   // Recap sections showing only their heading. Kept here: opening a row unmounts the recap.
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  const [picks, setPicks] = useState<Picks>({});
   // By row number: the suggestion that was ready when the row was picked or skipped.
   const [guesses, setGuesses] = useState<
     Record<number, Suggestion | undefined>
   >({});
   const [filter, setFilter] = useState("");
+  const filterInput = useRef<HTMLInputElement>(null);
+  // The next pick makes a rule.
+  const [isAlways, setIsAlways] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -77,6 +95,8 @@ export default function CategorizeView(props: {
   });
 
   const row = index < rows.length ? rows[index] : null;
+  const rule = row && ruleFor(rules, row.transaction);
+  const previousRow = rowToShow(filed, index, -1);
   const categorized = Object.values(picks).filter(Boolean).length;
   const uncategorized = Object.keys(picks).length - categorized;
   const selected = picks[index] === null ? UNCATEGORIZED : picks[index];
@@ -116,6 +136,20 @@ export default function CategorizeView(props: {
     };
   }, [isRecap]);
 
+  useEffect(() => {
+    if (isRecap) return;
+    function toggleAlways(event: KeyboardEvent) {
+      // By `code` too: Alt+A types another character on macOS. By `key` for AZERTY.
+      const isA = event.code === "KeyA" || event.key.toLowerCase() === "a";
+      // With Ctrl, it is AltGr on Windows.
+      if (!isA || !event.altKey || event.ctrlKey) return;
+      event.preventDefault();
+      if (!event.repeat) setIsAlways((current) => !current);
+    }
+    window.addEventListener("keydown", toggleAlways);
+    return () => window.removeEventListener("keydown", toggleAlways);
+  }, [isRecap]);
+
   async function commit() {
     // Once clicked, never again: a second click (or a failed retry) must never append twice.
     setBusy(true);
@@ -124,6 +158,7 @@ export default function CategorizeView(props: {
         await invoke<Committed>("commit_import", {
           project: props.project,
           files: pickedFiles(),
+          rules,
         }),
       );
     } catch (err) {
@@ -135,6 +170,7 @@ export default function CategorizeView(props: {
     setIndex(number);
     setIsFixing(isFromRecap);
     setFilter("");
+    setIsAlways(false);
   }
 
   function toggleSection(key: string) {
@@ -147,20 +183,36 @@ export default function CategorizeView(props: {
 
   function decide(choice: string | null) {
     const account = choice === UNCATEGORIZED ? null : choice;
-    const newPicks = { ...picks, [index]: account };
-    if (index in picks && picks[index] !== account)
-      suggestions.correct(newPicks);
-    setPicks(newPicks);
+    const newHandPicks = { ...handPicks, [index]: account };
+    const newRules =
+      isAlways && row && account
+        ? withRule(rules, row.transaction, account)
+        : rules;
+    const newFiled = filedByRules(rows, newRules, newHandPicks);
+    if (newRules !== rules || (index in picks && picks[index] !== account))
+      suggestions.correct({ ...newFiled, ...newHandPicks }, newRules !== rules);
+    setHandPicks(newHandPicks);
+    setRules(newRules);
     setGuesses({ ...guesses, [index]: suggestions.answer ?? undefined });
-    show(isFixing ? rows.length : index + 1);
+    show(isFixing ? rows.length : rowToShow(newFiled, index, 1));
+  }
+
+  function removeRule(transaction: Txn) {
+    const newRules = withoutRule(rules, transaction);
+    suggestions.correct(
+      { ...filedByRules(rows, newRules, handPicks), ...handPicks },
+      true,
+    );
+    setRules(newRules);
+    // The button clicked disappears.
+    filterInput.current?.focus();
   }
 
   async function cancel() {
+    const byHand = Object.values(handPicks).filter(Boolean).length;
     if (
-      categorized &&
-      !(await ask(
-        `Discard ${categorized} categorization${categorized > 1 ? "s" : ""}?`,
-      ))
+      byHand &&
+      !(await ask(`Discard ${byHand} categorization${byHand > 1 ? "s" : ""}?`))
     )
       return;
     props.onCancel();
@@ -192,6 +244,12 @@ export default function CategorizeView(props: {
     // A key held down must not run through the rows.
     if (!event.repeat) decide(account);
   }
+
+  const title =
+    row &&
+    [row.transaction.payee, row.transaction.narration]
+      .filter(Boolean)
+      .join(" / ");
 
   const describe = (account: string) =>
     [
@@ -226,11 +284,7 @@ export default function CategorizeView(props: {
         <>
           <Card className="mb-3">
             <Card.Body>
-              <Card.Title>
-                {[row.transaction.payee, row.transaction.narration]
-                  .filter(Boolean)
-                  .join(" / ")}
-              </Card.Title>
+              <Card.Title>{title}</Card.Title>
               <Card.Text className="fs-4 mb-1">
                 {fmt(row.transaction.postings[0]?.amount ?? null)}
               </Card.Text>
@@ -240,6 +294,36 @@ export default function CategorizeView(props: {
               </Card.Text>
             </Card.Body>
           </Card>
+          <div className="mb-3">
+            <Form.Check
+              id="always"
+              label={
+                <>
+                  Always use this account for "{title}" <kbd>Alt+A</kbd>
+                </>
+              }
+              aria-keyshortcuts="Alt+A"
+              checked={isAlways}
+              onChange={(event) => {
+                setIsAlways(event.target.checked);
+                // Where the keys that pick an account work.
+                filterInput.current?.focus();
+              }}
+            />
+            {rule && (
+              <div className="text-body-secondary">
+                Rule: {rule.account} ·{" "}
+                <Button
+                  size="sm"
+                  variant="link"
+                  className="p-0 align-baseline"
+                  onClick={() => removeRule(row.transaction)}
+                >
+                  Remove rule
+                </Button>
+              </div>
+            )}
+          </div>
           <SuggestedLine
             suggestions={suggestions}
             rowCount={rows.length}
@@ -248,6 +332,7 @@ export default function CategorizeView(props: {
           />
           <Form.Control
             key={index} // remount on each row so autoFocus refocuses it
+            ref={filterInput}
             autoFocus
             className="mb-3"
             placeholder="Type to filter"
@@ -282,7 +367,7 @@ export default function CategorizeView(props: {
       {!row &&
         (pairs ? (
           <ImportRecap
-            sections={recap(prepared.files, picks, pairs, props.opens)}
+            sections={recap(prepared.files, picks, pairs, props.opens, filed)}
             collapsed={collapsed}
             isDisabled={busy}
             onToggle={toggleSection}
@@ -298,8 +383,8 @@ export default function CategorizeView(props: {
       >
         <Button
           variant="secondary"
-          disabled={(index === 0 && !isFixing) || busy}
-          onClick={() => show(isFixing ? rows.length : index - 1)}
+          disabled={(previousRow < 0 && !isFixing) || busy}
+          onClick={() => show(isFixing ? rows.length : previousRow)}
         >
           Back
         </Button>

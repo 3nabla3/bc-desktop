@@ -16,7 +16,7 @@ export type Queue = {
 export const EMPTY_QUEUE: Queue = { answers: {}, running: null };
 
 /** A missing payee and an empty one are the same. */
-export const identity = (transaction: Txn) =>
+export const identity = (transaction: Pick<Txn, "payee" | "narration">) =>
   JSON.stringify([transaction.payee ?? "", transaction.narration]);
 
 /** On the answer's confidence, not on the top probability. */
@@ -56,15 +56,21 @@ export function nextRow(
   );
 }
 
-/** Forgets the answers that the old pick of `row` led to: later identical rows without a pick. */
+/**
+ * Forgets the answers that the old pick of `row` led to: later identical rows without a pick.
+ * With a rule changed or removed too, all of them: it also picked for the earlier ones.
+ */
 export function corrected(
   identities: string[],
   picks: Picks,
   queue: Queue,
   row: number,
+  isRuleChanged = false,
 ): Queue {
   const isAskedAgain = (other: number) =>
-    other > row && identities[other] === identities[row] && !picks[other];
+    (isRuleChanged || other > row) &&
+    identities[other] === identities[row] &&
+    !picks[other];
   return {
     answers: Object.fromEntries(
       Object.entries(queue.answers).filter(

@@ -19,6 +19,7 @@ export type Entry = {
   account: string;
   /** The other side of a transfer picked by hand. */
   other: { account: string; date: string } | null;
+  isByRule: boolean;
 };
 
 export type Section = {
@@ -58,6 +59,7 @@ export function recap(
   picks: Picks,
   pairs: Pair[],
   opens: Open[],
+  filedByRules: Picks,
 ): Section[] {
   let count = 0;
   const rows = files.flatMap((file, fileNumber) =>
@@ -92,6 +94,7 @@ export function recap(
       other: other
         ? { account: other.account, date: other.transaction.date }
         : null,
+      isByRule: row.number !== null && row.number in filedByRules,
     };
     const pick = row.number === null ? null : picks[row.number];
     if (row.number === null) complete.push(entry);

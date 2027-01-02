@@ -62,7 +62,7 @@ test("skipped rows, then picks by root and open order, then complete rows", () =
     3: "Expenses:Rent",
     4: "Expenses:Food",
   };
-  const sections = recap(files, picks, [], opens);
+  const sections = recap(files, picks, [], opens, { 1: "Expenses:Food" });
   expect(
     sections.map(({ kind, account, entries }) => [
       kind,
@@ -77,6 +77,10 @@ test("skipped rows, then picks by root and open order, then complete rows", () =
     ["complete", null, [null]],
   ]);
   expect(sections.at(-1)?.totals).toEqual([]);
+  const byRule = sections
+    .flatMap((section) => section.entries)
+    .filter((entry) => entry.isByRule);
+  expect(byRule.map((entry) => entry.number)).toEqual([1]);
 });
 
 test("a pair is shown once, as the earlier row unless it was skipped", () => {
@@ -96,6 +100,7 @@ test("a pair is shown once, as the earlier row unless it was skipped", () => {
         ],
       ],
       opens,
+      {},
     ).map(({ account, entries }) => [
       account,
       entries.map(({ number, other }) => [number, other]),
@@ -115,7 +120,7 @@ test("a pair is shown once, as the earlier row unless it was skipped", () => {
 
 test("totals are exact and per currency", () => {
   const totals = (...transactions: Txn[]) =>
-    recap([file("Assets:Bank", transactions)], {}, [], opens)[0].totals;
+    recap([file("Assets:Bank", transactions)], {}, [], opens, {})[0].totals;
   expect(
     totals(transaction("0.1"), transaction("5", "USD"), transaction("0.2")),
   ).toEqual([
