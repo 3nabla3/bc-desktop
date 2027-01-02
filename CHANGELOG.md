@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3
+
+- Beanbook asks for confirmation before removing a rule from the project page
+
 ## 0.6.2
 
 - Import files that cover several months, one month at a time
