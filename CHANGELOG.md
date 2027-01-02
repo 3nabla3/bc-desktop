@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Start a new project by dropping your bank statements on the start screen
+- Buttons and highlights now use the green of the Beanbook icon
+
 ## 0.6.0
 
 - Start a new project from your bank statements, with accounts and starting balances filled in
