@@ -48,6 +48,12 @@ export type Opening = {
 
 // Mirrors src-tauri/src/project.rs. Files the rows with exactly this payee and description.
 export type Rule = { payee?: string; description: string; account: string };
+// What an import used for an account. No files: "No file this month" was ticked.
+export type ImportRecord = { day: string; files: string[] };
+// By month ("YYYY-MM"), then by account.
+export type Imports = Partial<
+  Record<string, Partial<Record<string, ImportRecord>>>
+>;
 
 // Mirrors src-tauri/src/import.rs.
 export type ImportFile = {
