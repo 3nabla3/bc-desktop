@@ -56,8 +56,15 @@ pub fn load(file: &Path) -> Result<Project, String> {
     })
 }
 
+/// The text of a `.beanbook` file.
+pub fn to_text(settings: &ProjectFile) -> Result<String, String> {
+    serde_json::to_string_pretty(settings)
+        .map(|text| text + "\n")
+        .map_err(|e| e.to_string())
+}
+
 pub fn save(project: &Project) -> Result<(), String> {
-    let text = serde_json::to_string(&project.settings).map_err(|e| e.to_string())?;
+    let text = to_text(&project.settings)?;
     ledger::write_atomic(&project.file, &text)
         .map_err(|e| format!("{}: {e}", project.file.display()))
 }
@@ -99,18 +106,38 @@ mod tests {
     #[test]
     fn rules_survive_a_save() {
         let (_dir, file) = old_project();
-        let old = std::fs::read_to_string(&file).unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
         let mut project = load(&file).unwrap();
         assert!(project.settings.rules.is_empty());
         save(&project).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        assert_eq!(
+            read(),
+            "{\n  \"format\": 1,\n  \"ledger\": \"main.beancount\"\n}\n"
+        );
 
         let rules = [rule("Metro", "groceries"), rule("", "POS 12")];
         project.settings.rules = rules.to_vec();
         save(&project).unwrap();
         assert_eq!(load(&file).unwrap().settings.rules, rules);
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(text.matches("payee").count(), 1, "{text}");
+        assert_eq!(
+            read(),
+            r#"{
+  "format": 1,
+  "ledger": "main.beancount",
+  "rules": [
+    {
+      "payee": "Metro",
+      "description": "groceries",
+      "account": "Expenses:Food"
+    },
+    {
+      "description": "POS 12",
+      "account": "Expenses:Food"
+    }
+  ]
+}
+"#
+        );
     }
 
     #[test]

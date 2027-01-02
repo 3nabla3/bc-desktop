@@ -4,7 +4,7 @@ use crate::accounts::{valid_currency, validate_open};
 use crate::import::{OPENING_BALANCES, UNCATEGORIZED, holds_money};
 use crate::importers::{IMPORTERS, Importer};
 use crate::model::{Amount, Balance, Open, Posting, Txn, quote};
-use crate::project::{EXTENSION, FORMAT, ProjectFile};
+use crate::project::{EXTENSION, FORMAT, ProjectFile, to_text};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -197,7 +197,8 @@ pub fn create_project(
     create(&root.join("prices.beancount"), "")?;
     create(
         &file,
-        &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
+        // Not `save`: a new file must not replace one.
+        &to_text(&settings)?,
     )?;
     Ok(file.to_string_lossy().into_owned())
 }
@@ -250,6 +251,10 @@ mod tests {
         assert_eq!(
             file,
             root.join("personal-ledger.beanbook").to_string_lossy()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"format\": 1,\n  \"ledger\": \"ledger.beancount\"\n}\n"
         );
         let p = crate::project::load(Path::new(&file)).unwrap();
         assert_eq!(p.ledger_path(), root.join("ledger.beancount"));
