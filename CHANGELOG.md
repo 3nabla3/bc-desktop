@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+
+- Import files that cover several months, one month at a time
+- Opening balances are checked when you import, and you choose how to settle them
+- Get a warning when a closing balance doesn't match your ledger
+- Set or change an account's opening balance in the account window
+
 ## 0.6.1
 
 - Start a new project by dropping your bank statements on the start screen
