@@ -178,6 +178,7 @@ pub fn create_project(
     let settings = ProjectFile {
         format: FORMAT,
         ledger: "ledger.beancount".into(),
+        rules: vec![],
     };
     let main = root.join("ledger.beancount");
     create(&main, &ledger)?;
@@ -367,7 +368,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(6, 0), (5, 0)]
         );
-        let ledger = crate::import::commit_import(file.clone(), files)
+        let ledger = crate::import::commit_import(file.clone(), files, None)
             .unwrap()
             .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);

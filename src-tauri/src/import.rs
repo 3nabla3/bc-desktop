@@ -4,6 +4,7 @@
 use crate::importers::{Extracted, Kind};
 use crate::ledger::Ledger;
 use crate::model::{Amount, Balance, Open, Posting, Price, Txn};
+use crate::project::Rule;
 use crate::{importers, ledger, pdf, project};
 use chrono::{Datelike, Months, NaiveDate, TimeDelta};
 use rust_decimal::Decimal;
@@ -42,6 +43,8 @@ pub struct Prepared {
     /// Transfers whose two sides were joined into one transaction.
     pub transfers: Vec<Transfer>,
     pub checklist: Vec<ChecklistItem>,
+    /// The project's saved rules.
+    pub rules: Vec<Rule>,
 }
 
 /// A transfer between two of the user's accounts, seen in both statements.
@@ -644,6 +647,7 @@ pub fn prepare_import(
         errors,
         transfers,
         checklist,
+        rules: project.settings.rules,
     })
 }
 
@@ -1120,13 +1124,27 @@ fn with_accounts(files: Vec<ImportFile>, ledger: &Ledger) -> Vec<ImportFile> {
         .collect()
 }
 
+/// `rules` replace the project's saved ones, None keeps them.
 #[tauri::command]
-pub fn commit_import(project: String, files: Vec<ImportFile>) -> Result<Committed, String> {
-    let project = project::load(Path::new(&project))?;
+pub fn commit_import(
+    project: String,
+    files: Vec<ImportFile>,
+    rules: Option<Vec<Rule>>,
+) -> Result<Committed, String> {
+    let mut project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
     let ledger = ledger::load(&main);
     crate::accounts::writable(&ledger)?;
-    let notes = commit(&main, &ledger, &join_picked(files)).map_err(|e| e.to_string())?;
+    let mut notes = commit(&main, &ledger, &join_picked(files)).map_err(|e| e.to_string())?;
+    if let Some(rules) = rules
+        && rules != project.settings.rules
+    {
+        project.settings.rules = rules;
+        // Not an error: the transactions are written, and a retry would import them twice.
+        if let Err(e) = project::save(&project) {
+            notes.push(format!("rules not saved: {e}"));
+        }
+    }
     Ok(Committed {
         ledger: ledger::load(&main),
         notes,
@@ -1698,7 +1716,7 @@ mod tests {
         };
         assert_eq!(sorted(&stubs_last), sorted(&prepared));
 
-        let ledger = commit_import(project.clone(), prepared.files)
+        let ledger = commit_import(project.clone(), prepared.files, None)
             .unwrap()
             .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
@@ -1711,6 +1729,35 @@ mod tests {
                 .all(|f| f.txns.is_empty() && f.balances.is_empty() && f.prices.is_empty())
         );
         assert!(again.checklist.iter().all(|c| c.problems.is_empty()));
+    }
+
+    #[test]
+    fn commit_saves_the_rules() {
+        let (dir, project) = march_project();
+        let rule = |description: &str| Rule {
+            payee: String::new(),
+            description: description.into(),
+            account: "Expenses:Fees".into(),
+        };
+        let commit = |name, rules| {
+            let prepared = drop_files(&project, [name]);
+            let committed = commit_import(project.clone(), prepared.files, rules).unwrap();
+            (committed.ledger.txns.len(), committed.notes)
+        };
+        let saved = || drop_files(&project, []).rules;
+        assert_eq!(saved(), []);
+        commit(MARCH[0].0, Some(vec![rule("a")]));
+        assert_eq!(saved(), [rule("a")]);
+        let (before, _) = commit(MARCH[4].0, None);
+        assert_eq!(saved(), [rule("a")]);
+
+        // A folder where the temp file goes makes the save fail.
+        std::fs::create_dir(dir.path().join("t.beancount.tmp")).unwrap();
+        let (after, notes) = commit(MARCH[5].0, Some(vec![rule("b")]));
+        assert!(after > before);
+        let note = notes.last().unwrap();
+        assert!(note.starts_with("rules not saved: "), "{note}");
+        assert_eq!(saved(), [rule("a")]);
     }
 
     #[test]
@@ -1751,7 +1798,7 @@ mod tests {
         assert!(item(&prepared, SALARY).problems.is_empty());
         let new = |p: &Prepared| p.files.iter().map(|f| f.txns.len()).collect::<Vec<_>>();
         assert_eq!(new(&prepared), [1, 1, 5]);
-        commit_import(project.clone(), prepared.files).unwrap();
+        commit_import(project.clone(), prepared.files, None).unwrap();
         assert_eq!(new(&twice()), [0, 0, 0]);
         // With one deposit, the second stub is a copy.
         let copied = prepare(format!("tests/fixtures/{}", MARCH[0].0));
@@ -1937,7 +1984,9 @@ mod tests {
         }
 
         fn commit(&self, files: Vec<ImportFile>) -> Ledger {
-            let ledger = commit_import(self.project.clone(), files).unwrap().ledger;
+            let ledger = commit_import(self.project.clone(), files, None)
+                .unwrap()
+                .ledger;
             assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
             ledger
         }

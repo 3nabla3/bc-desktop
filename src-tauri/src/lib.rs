@@ -68,6 +68,8 @@ pub fn run() {
             scaffold::create_project,
             scaffold::project_folder,
             scaffold::importer_fields,
+            project::load_rules,
+            project::remove_rule,
             lifecycle::open_project,
             lifecycle::startup_project,
             lifecycle::close_project,

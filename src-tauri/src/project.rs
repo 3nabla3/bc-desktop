@@ -1,16 +1,30 @@
 //! The `<slug>.beanbook` project file.
 
+use crate::ledger;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: u32 = 1;
 pub const EXTENSION: &str = "beanbook";
 
+/// Files a statement row with exactly this payee and description to `account`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    /// Empty for a row without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub payee: String,
+    pub description: String,
+    pub account: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
     pub format: u32,
     /// Main ledger file, relative to the project file.
     pub ledger: String,
+    // Older versions ignore it, so `FORMAT` didn't change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,4 +54,75 @@ pub fn load(file: &Path) -> Result<Project, String> {
         file: file.to_path_buf(),
         settings,
     })
+}
+
+pub fn save(project: &Project) -> Result<(), String> {
+    let text = serde_json::to_string(&project.settings).map_err(|e| e.to_string())?;
+    ledger::write_atomic(&project.file, &text)
+        .map_err(|e| format!("{}: {e}", project.file.display()))
+}
+
+#[tauri::command]
+pub fn load_rules(project: String) -> Result<Vec<Rule>, String> {
+    Ok(load(Path::new(&project))?.settings.rules)
+}
+
+/// Returns the rules left.
+#[tauri::command]
+pub fn remove_rule(project: String, rule: Rule) -> Result<Vec<Rule>, String> {
+    let mut project = load(Path::new(&project))?;
+    project.settings.rules.retain(|r| *r != rule);
+    save(&project)?;
+    Ok(project.settings.rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(payee: &str, description: &str) -> Rule {
+        Rule {
+            payee: payee.into(),
+            description: description.into(),
+            account: "Expenses:Food".into(),
+        }
+    }
+
+    /// A project file from before rules existed.
+    fn old_project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.beanbook");
+        std::fs::write(&file, r#"{"format":1,"ledger":"main.beancount"}"#).unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn rules_survive_a_save() {
+        let (_dir, file) = old_project();
+        let old = std::fs::read_to_string(&file).unwrap();
+        let mut project = load(&file).unwrap();
+        assert!(project.settings.rules.is_empty());
+        save(&project).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+
+        let rules = [rule("Metro", "groceries"), rule("", "POS 12")];
+        project.settings.rules = rules.to_vec();
+        save(&project).unwrap();
+        assert_eq!(load(&file).unwrap().settings.rules, rules);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("payee").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn remove_rule_keeps_the_rest() {
+        let (_dir, file) = old_project();
+        let mut project = load(&file).unwrap();
+        project.settings.rules = vec![rule("Metro", "a"), rule("", "a"), rule("Metro", "b")];
+        save(&project).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let left = remove_rule(path.clone(), rule("", "a")).unwrap();
+        assert_eq!(left, [rule("Metro", "a"), rule("Metro", "b")]);
+        assert_eq!(load_rules(path).unwrap(), left);
+        assert_eq!(load(&file).unwrap().settings.ledger, "main.beancount");
+    }
 }
