@@ -123,10 +123,3 @@ To install a release over a test build of the same version, `apt` needs
 `- ` bullets. The section must be in the tagged commit: the release build puts it on
 the GitHub release and in the app's update dialog, and fails without it.
 `bun run release-notes <version>` prints it.
-
-## License
-
-Copyright (c) 2026 Alban Guyon. All rights reserved.
-
-You may install and use Beanbook for yourself. The code is public to read, but you may not
-copy, modify or redistribute it without written permission.
