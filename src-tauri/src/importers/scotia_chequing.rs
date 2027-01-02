@@ -1,6 +1,6 @@
-use super::{CAD, Extracted, RENAMED, suggest};
-use crate::model::{Amount, Balance, Open, Posting, Txn};
-use chrono::{Days, NaiveDate};
+use super::{CAD, Extracted, RENAMED, monthly_balances, suggest};
+use crate::model::{Amount, Open, Posting, Txn};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
@@ -46,8 +46,8 @@ pub fn extract(
     }
     let currency = open.currencies.first().ok_or("account has no currency")?;
     let mut txns = Vec::new();
-    // (date, balance after that row) of the most recent row.
-    let mut last: Option<(NaiveDate, Decimal)> = None;
+    // (date, balance after that row)
+    let mut balances = Vec::new();
     for (i, rec) in csv::Reader::from_reader(content.as_bytes())
         .records()
         .enumerate()
@@ -64,10 +64,7 @@ pub fn extract(
             .trim()
             .parse()
             .map_err(|e| format!("line {line}: {e}"))?;
-        // Rows are newest first, also within a day: the first row of the latest day is the last one.
-        if last.is_none_or(|(d, _)| date > d) {
-            last = Some((date, balance));
-        }
+        balances.push((date, Amount::new(balance, currency)));
         // Zero-amount rows, such as waived service charges.
         if amount.is_zero() {
             continue;
@@ -86,16 +83,15 @@ pub fn extract(
             )],
         });
     }
-    let (latest, balance) = last.ok_or("no rows")?;
+    // Rows are newest first, also within a day.
+    balances.reverse();
+    balances.sort_by_key(|(date, _)| *date);
+    let latest = balances.last().ok_or("no rows")?.0;
     Ok(Extracted {
         account: open.account.clone(),
         importer: "scotia-chequing".into(),
         txns,
-        balances: vec![Balance {
-            date: latest + Days::new(1),
-            account: open.account.clone(),
-            amount: Amount::new(balance, currency),
-        }],
+        balances: monthly_balances(&open.account, balances),
         prices: vec![],
         latest,
     })
@@ -104,6 +100,7 @@ pub fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Balance;
 
     const NAME: &str = "scotia-chequing_7350_031426.csv";
     const FILE: &str = include_str!("../../tests/fixtures/scotia-chequing_7350_031426.csv");
@@ -172,6 +169,29 @@ mod tests {
                 account: o.account.clone(),
                 amount: Amount::new(Decimal::new(124542, 2), "CAD")
             }]
+        );
+    }
+
+    #[test]
+    fn one_balance_per_month_with_rows() {
+        let rows = [
+            ("2026-03-05", "-1.00", "7.00"),
+            ("2026-03-05", "-2.00", "8.00"),
+            ("2026-01-31", "4.00", "10.00"),
+            ("2026-01-31", "6.00", "6.00"),
+        ]
+        .map(|(date, amount, balance)| {
+            format!("\"\",\"{date}\",\"x\",\"\",\"\",{amount},{balance}\n")
+        });
+        let content = format!("{HEADER}\n{}", rows.concat());
+        let ex = extract(NAME, &content, &open("7350"), &[]).unwrap();
+        let balances: Vec<String> = ex.balances.iter().map(Balance::to_beancount).collect();
+        assert_eq!(
+            balances,
+            [
+                "2026-02-01 balance Assets:Scotia:Chequing  10 CAD\n",
+                "2026-03-06 balance Assets:Scotia:Chequing  7 CAD\n"
+            ]
         );
     }
 }

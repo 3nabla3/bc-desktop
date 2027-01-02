@@ -9,21 +9,23 @@ Fava.
 "New project" starts from your statements: drop them, check the accounts Beanbook
 recognized, choose your categories, then create the project. Each recognized account gets
 its importer fields and, when the file has a running balance, its starting balance, written
-against `Equity:Opening-Balances`. Accounts can also be added by hand, and statements are
-optional. With no recent projects, the start screen takes the statements directly: drop them
-there.
+against `Equity:Opening-Balances` in `accounts.beancount`. Accounts can also be added by
+hand, and statements are optional. With no recent projects, the start screen takes the
+statements directly: drop them there.
 
 With Ollama (see [Suggested categories](#suggested-categories)), the model sorts the
 merchants of your statements into a fixed list of categories, and those it is sure about are
 selected. It can't invent a category. Without Ollama, a few common ones are selected.
 
-The project then offers to import the files you dropped, one month at a time. A file that
-covers several months only sets up its account.
+The project then offers to import the files you dropped, one month at a time.
 
 ## Importing
 
 Imports are monthly: pick a month and drop its files. Nothing is written until every
 account with an importer has its file, or is ticked "No file this month".
+
+A file can cover several months: each import takes only its month from it, and skips the
+files with nothing for that month. You can drop your whole statements folder every month.
 
 - CSV: Scotiabank chequing and Visa, Wise, Wealthsimple
 - PDF, in French: ADP Canada pay stubs ("Bulletin de paie") and Desjardins group
@@ -33,6 +35,23 @@ A transfer between two of your accounts, such as a credit card payment, is in bo
 statements. When the amounts match and the dates are at most 3 days apart, it becomes one
 transaction, with the later date in `transfer-date`. Keep that metadata: it is how the
 later side is recognized as a duplicate.
+
+### Opening balances
+
+An account's opening balance is right under its `open` in `accounts.beancount`. One in a
+journal is read there, and moves only when it changes. To change or remove one, edit the
+account. One written in another way than Beanbook's must be changed in its file.
+
+The import compares each closing balance with what the ledger will have on that day:
+
+- First import of an account: start that month with the balance it should have, or import
+  the earlier months first. Visa files have no balance, so you type the amount you owed.
+- Month older than the ledger: the opening balance moves back to it, once you confirm.
+  Import older months from the most recent to the oldest.
+- Otherwise, a difference is a warning: months are probably missing.
+
+Accounts used by an import and opened later than its month have their `open` moved back to
+the first of that month.
 
 The PDFs in `src-tauri/tests/fixtures` hold invented data. To write them again, run
 `cargo run --example make_pdf_fixtures` in `src-tauri`.

@@ -9,8 +9,18 @@ import Form from "react-bootstrap/Form";
 import Stack from "react-bootstrap/Stack";
 import Table from "react-bootstrap/Table";
 import MonthPicker from "./MonthPicker";
-import { currentMonth, shiftMonth } from "./months";
-import type { Amount, Committed, ImportFile, Ledger, Prepared } from "./types";
+import { currentMonth, monthName, monthRange, shiftMonth } from "./months";
+import OpeningLine from "./OpeningLine";
+import { chosenOpening, NO_CHOICES } from "./openings";
+import type {
+  Amount,
+  Balance,
+  ChecklistItem,
+  Committed,
+  ImportFile,
+  Ledger,
+  Prepared,
+} from "./types";
 
 export const fmt = (a: Amount | null) => (a ? `${a.number} ${a.currency}` : "");
 export const fileName = (p: string) => p.split(/[\\/]/).pop();
@@ -27,8 +37,8 @@ export default function ImportView(props: {
   removedRules: number;
   /** To start with, instead of last month without files. */
   start: { month: string; paths: string[] } | null;
-  onImport: (prepared: Prepared) => void;
-  onCommitted: (c: Committed, files: ImportFile[]) => void;
+  onImport: (prepared: Prepared, openings: Balance[], month: string) => void;
+  onCommitted: (c: Committed, month: string) => void;
 }) {
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [error, setError] = useState("");
@@ -41,6 +51,7 @@ export default function ImportView(props: {
   const [given, setGiven] = useState<string[]>(props.start?.paths ?? []);
   // Accounts ticked "No file this month".
   const [noFile, setNoFile] = useState<string[]>([]);
+  const [choices, setChoices] = useState(NO_CHOICES);
 
   // Not importable until prepared again: that would save the removed rule back.
   useEffect(() => setPrepared(null), [props.removedRules]);
@@ -71,18 +82,21 @@ export default function ImportView(props: {
   // Always a new array: dropping a file again reads it again.
   function add(paths: string[]) {
     setError("");
+    setChoices(NO_CHOICES);
     setGiven((old) => [...new Set([...old, ...paths])]);
   }
 
   function clear() {
     setGiven([]);
     setNoFile([]);
+    setChoices(NO_CHOICES);
     setPrepared(null);
   }
 
   function changeMonth(value: string) {
     setMonth(value);
     setNoFile([]);
+    setChoices(NO_CHOICES);
     // The old month's files must not be importable while the new one is prepared.
     setPrepared(null);
     setPrepareError("");
@@ -102,10 +116,16 @@ export default function ImportView(props: {
     if (files) add(files);
   }
 
+  const isUndecided = (c: ChecklistItem) =>
+    chosenOpening(c, choices) === undefined;
+  const openings = (prepared?.checklist ?? []).flatMap(
+    (c) => chosenOpening(c, choices) ?? [],
+  );
+
   async function start() {
     if (!prepared) return;
     if (prepared.files.some((f) => f.needs_account.some(Boolean)))
-      return props.onImport(prepared);
+      return props.onImport(prepared, openings, month);
     setError("");
     // Clear first: a second click (or a failed retry) must never append twice.
     clear();
@@ -114,19 +134,23 @@ export default function ImportView(props: {
         await invoke<Committed>("commit_import", {
           project: props.project,
           files: prepared.files,
+          openings,
         }),
-        prepared.files,
+        month,
       );
     } catch (err) {
       setError(String(err));
     }
   }
 
-  // Accounts neither ready nor ticked.
+  // Accounts neither ready nor ticked, or with an opening balance to settle.
   const left = (prepared?.checklist ?? []).filter(
-    (c) => c.problems.length || !(c.files || noFile.includes(c.account)),
+    (c) =>
+      c.problems.length ||
+      !(c.files || noFile.includes(c.account)) ||
+      isUndecided(c),
   ).length;
-  const anyNew = prepared?.files.some(hasNew);
+  const anyNew = prepared?.files.some(hasNew) || openings.length > 0;
 
   return (
     <Card>
@@ -171,7 +195,39 @@ export default function ImportView(props: {
                             </ul>
                           </div>
                         ) : c.files ? (
-                          <span className="text-success">Ready</span>
+                          <>
+                            {isUndecided(c) ? (
+                              <span className="text-warning-emphasis">
+                                To settle
+                              </span>
+                            ) : (
+                              <span className="text-success">Ready</span>
+                            )}
+                            <OpeningLine
+                              item={c}
+                              month={month}
+                              choices={choices}
+                              onConfirm={(opening) =>
+                                setChoices({
+                                  ...choices,
+                                  confirmed: {
+                                    ...choices.confirmed,
+                                    [c.account]: opening,
+                                  },
+                                })
+                              }
+                              onType={(text) =>
+                                setChoices({
+                                  ...choices,
+                                  typed: {
+                                    ...choices.typed,
+                                    [c.account]: text,
+                                  },
+                                })
+                              }
+                              onChangeMonth={changeMonth}
+                            />
+                          </>
                         ) : (
                           <Stack direction="horizontal" gap={3}>
                             Missing
@@ -225,6 +281,15 @@ export default function ImportView(props: {
                             {b.date} {fmt(b.amount)}
                           </div>
                         ))}
+                      </td>
+                    </tr>
+                  ))}
+                  {prepared.skipped.map(({ path, months }) => (
+                    <tr key={path} className="opacity-50">
+                      <td title={path}>{fileName(path)}</td>
+                      <td colSpan={5}>
+                        Nothing for {monthName(month)}: covers{" "}
+                        {monthRange(months)}
                       </td>
                     </tr>
                   ))}

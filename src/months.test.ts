@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { monthName, shiftMonth, monthRange } from "./months";
+import { dayName, monthName, shiftMonth, monthRange } from "./months";
 
 test("shifts months across years", () => {
   expect(shiftMonth("2026-05", 1)).toBe("2026-06");
@@ -12,6 +12,7 @@ test("shifts months across years", () => {
 test("names months", () => {
   expect(monthName("2026-01")).toBe("January 2026");
   expect(monthName("2026-12")).toBe("December 2026");
+  expect(dayName("2026-12-01")).toBe("December 1, 2026");
 });
 
 test("month ranges name the year once", () => {

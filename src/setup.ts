@@ -1,6 +1,6 @@
 // The accounts of the setup: what the statements suggest, with the user's edits on top.
 
-import type { Open, Statement } from "./types";
+import type { Open, Statement, StatementFile } from "./types";
 
 export type Edit = {
   /** Typed, not checked yet. */
@@ -82,11 +82,13 @@ export function parseAmount(text: string): string | null {
 export const negate = (number: string) =>
   number.startsWith("-") ? number.slice(1) : `-${number}`;
 
-export const isDebt = (open: Open) => open.account.startsWith("Liabilities:");
+export const isDebt = ({ account }: { account: string }) =>
+  account.startsWith("Liabilities:");
 
 /** Accounts without a currency hold fund units, which also need a purchase cost. */
-export const hasStartingBalance = (open: Open) =>
-  /^(Assets|Liabilities):/.test(open.account) && open.currencies.length > 0;
+export const hasStartingBalance = (
+  open: Pick<Open, "account" | "currencies">,
+) => /^(Assets|Liabilities):/.test(open.account) && open.currencies.length > 0;
 
 /** What the balance field shows: what the user typed, or what the files tell. */
 export function balanceText(statement: Statement, edit: Edit | undefined) {
@@ -98,5 +100,14 @@ export function balanceText(statement: Statement, edit: Edit | undefined) {
 }
 
 export const isCurrency = (text: string) => /^[A-Z][A-Z0-9'._-]*$/.test(text);
+
+/** The dropped files still to import once `month` is. */
+export const withoutMonth = (files: StatementFile[], month: string) =>
+  files
+    .map((file) => ({
+      ...file,
+      months: file.months.filter((other) => other !== month),
+    }))
+    .filter(({ months }) => months.length > 0);
 
 export const unique = (values: string[]) => [...new Set(values)];
