@@ -20,6 +20,14 @@ export function monthName(month: string) {
   });
 }
 
+/** Such as "December 1, 2026". */
+export function dayName(date: string) {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en", {
+    dateStyle: "long",
+  });
+}
+
 /** Such as "January to March 2026", for months in order. */
 export function monthRange(months: string[]) {
   const [first, last] = [months[0], months[months.length - 1]].map(monthName);

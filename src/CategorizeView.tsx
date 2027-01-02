@@ -20,7 +20,14 @@ import {
 } from "./rules";
 import SuggestedLine, { acceptedAccount, topAccounts } from "./SuggestedLine";
 import type { Picks } from "./suggestionQueue";
-import type { Committed, Open, Prepared, Suggestion, Txn } from "./types";
+import type {
+  Balance,
+  Committed,
+  Open,
+  Prepared,
+  Suggestion,
+  Txn,
+} from "./types";
 import { type Row, useSuggestions, withPick } from "./useSuggestions";
 
 /** Where the import puts skipped rows: picking it is the same as skipping. */
@@ -43,6 +50,8 @@ const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
 export default function CategorizeView(props: {
   project: string;
   prepared: Prepared;
+  /** Chosen on the Import card. */
+  openings: Balance[];
   opens: Open[];
   onDone: (c: Committed) => void;
   onCancel: () => void;
@@ -158,6 +167,7 @@ export default function CategorizeView(props: {
         await invoke<Committed>("commit_import", {
           project: props.project,
           files: pickedFiles(),
+          openings: props.openings,
           rules,
         }),
       );

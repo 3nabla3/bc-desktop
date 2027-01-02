@@ -7,7 +7,10 @@ import InputGroup from "react-bootstrap/InputGroup";
 import Modal from "react-bootstrap/Modal";
 import ImporterFields from "./ImporterFields";
 import RootSelect from "./RootSelect";
-import type { Importer, Ledger, Open } from "./types";
+import { dayName } from "./months";
+import { openingDate } from "./openings";
+import { hasStartingBalance, isDebt, negate, parseAmount } from "./setup";
+import type { Balance, Importer, Ledger, Open } from "./types";
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local time
 
@@ -15,8 +18,8 @@ const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD, local ti
 export default function AccountModal(props: {
   project: string;
   editing: Open | null;
-  /** The open accounts, for the importer fields. */
-  opens: Open[];
+  /** Null until loaded. */
+  ledger: Ledger | null;
   onClose: () => void;
   /** Another account was opened from here: the window stays. */
   onAccountAdded: (ledger: Ledger) => void;
@@ -37,6 +40,13 @@ export default function AccountModal(props: {
   const [fields, setFields] = useState<Record<string, string>>(
     editing?.meta ?? {},
   );
+  const opening = props.ledger?.openings.find(
+    (other) => other.account === editing?.account,
+  );
+  const [balance, setBalance] = useState(() => {
+    const number = opening?.amount?.number ?? "";
+    return number && editing && isDebt(editing) ? negate(number) : number;
+  });
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -47,7 +57,31 @@ export default function AccountModal(props: {
     importers.find((known) => known.name === name)?.fields ?? [];
   const importerFields = fieldsOf(importer);
 
-  const accounts = props.opens.map((open) => open.account);
+  const accounts = (props.ledger?.opens ?? []).map((open) => open.account);
+
+  const currencies = currency
+    .split(",")
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const named = { account: `${root}:${account.trim()}`, currencies };
+  const hasBalance = hasStartingBalance(named) && currencies.length === 1;
+  const isReadOnly = !!opening?.problem;
+  const number = parseAmount(balance);
+  const isBadBalance = hasBalance && !isReadOnly && number === null;
+  const balanceDate = openingDate(props.ledger, editing?.account, date);
+
+  /** Null leaves it as it is, and zero removes it. */
+  function newOpening(): Balance | null {
+    if (!hasBalance || isReadOnly || (!number && !opening)) return null;
+    return {
+      date: balanceDate,
+      account: named.account,
+      amount: {
+        number: number ? (isDebt(named) ? negate(number) : number) : "0",
+        currency: currencies[0],
+      },
+    };
+  }
 
   async function createAccount(name: string) {
     if (accounts.includes(name)) return;
@@ -55,6 +89,7 @@ export default function AccountModal(props: {
       await invoke<Ledger>("add_account", {
         project: props.project,
         open: { date, account: name, currencies: [], meta: {} },
+        opening: null,
       }),
     );
   }
@@ -79,11 +114,7 @@ export default function AccountModal(props: {
     }
     const open: Open = {
       date,
-      account: `${root}:${account.trim()}`,
-      currencies: currency
-        .split(",")
-        .map((c) => c.trim())
-        .filter(Boolean),
+      ...named,
       meta,
     };
     try {
@@ -91,8 +122,13 @@ export default function AccountModal(props: {
         await invoke<Ledger>(
           editing ? "update_account" : "add_account",
           editing
-            ? { project: props.project, before: editing, after: open }
-            : { project: props.project, open },
+            ? {
+                project: props.project,
+                before: editing,
+                after: open,
+                opening: newOpening(),
+              }
+            : { project: props.project, open, opening: newOpening() },
         ),
       );
     } catch (e) {
@@ -153,6 +189,31 @@ export default function AccountModal(props: {
               onChange={(e) => setDate(e.target.value)}
             />
           </Form.Group>
+          {hasBalance && (
+            <Form.Group className="mb-3" controlId="account-balance">
+              <Form.Label>
+                {isDebt(named) ? "Amount you owed" : "Opening balance"}
+              </Form.Label>
+              <InputGroup hasValidation>
+                <Form.Control
+                  inputMode="decimal"
+                  aria-describedby="account-balance-help"
+                  readOnly={isReadOnly}
+                  value={balance}
+                  isInvalid={isBadBalance}
+                  onChange={(e) => setBalance(e.target.value)}
+                />
+                <InputGroup.Text>{currencies[0]}</InputGroup.Text>
+                <Form.Control.Feedback type="invalid">
+                  Enter a number such as 1,234.50.
+                </Form.Control.Feedback>
+              </InputGroup>
+              <Form.Text id="account-balance-help">
+                {balanceDate && `on ${dayName(balanceDate)}`}
+                {isReadOnly && <div>{opening.problem}</div>}
+              </Form.Text>
+            </Form.Group>
+          )}
           <Form.Group className="mb-3" controlId="account-description">
             <Form.Label>Description</Form.Label>
             <Form.Control
@@ -188,7 +249,9 @@ export default function AccountModal(props: {
           <Button variant="secondary" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button type="submit">{editing ? "Save" : "Add account"}</Button>
+          <Button type="submit" disabled={isBadBalance}>
+            {editing ? "Save" : "Add account"}
+          </Button>
         </Modal.Footer>
       </Form>
     </Modal>

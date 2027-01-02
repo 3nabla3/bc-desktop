@@ -5,7 +5,6 @@ import CloseButton from "react-bootstrap/CloseButton";
 import ListGroup from "react-bootstrap/ListGroup";
 import Spinner from "react-bootstrap/Spinner";
 import { fileName } from "./ImportView";
-import { monthRange } from "./months";
 import type { Importer, Inspected, Open, Statement } from "./types";
 import { useFileDrop } from "./useFileDrop";
 import type { HandAccount } from "./Wizard";
@@ -68,8 +67,8 @@ export default function StatementsStep(props: {
       <h1 className="h3">Welcome to Beanbook</h1>
       <p>
         Download your latest statements from your banks, cards, investments and
-        payroll, one file per month, then drop them all here. Beanbook sets up
-        your accounts from them.
+        payroll, then drop them all here. Beanbook sets up your accounts from
+        them.
       </p>
       <button
         type="button"
@@ -113,12 +112,6 @@ export default function StatementsStep(props: {
             title={labelOf(statement.open) ?? ""}
             detail={describeStatement(statement)}
             files={statement.files.map(({ path }) => fileName(path)).join(", ")}
-            warnings={statement.files
-              .filter(({ months }) => months.length > 1)
-              .map(
-                ({ path, months }) =>
-                  `${statement.files.length > 1 ? `${fileName(path)} covers` : "Covers"} ${monthRange(months)}. Beanbook sets up the account from it, but to import your transactions, download one file per month.`,
-              )}
             isDisabled={isInspecting}
             onRemove={() =>
               props.onRemove(statement.files.map(({ path }) => path))

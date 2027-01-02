@@ -6,7 +6,13 @@ import {
   type Merchant,
   merchantsIn,
 } from "./categories";
-import { balanceText, parseAmount, renameAccount, withEdits } from "./setup";
+import {
+  balanceText,
+  parseAmount,
+  renameAccount,
+  withEdits,
+  withoutMonth,
+} from "./setup";
 import type { Statement, Txn } from "./types";
 
 const transaction = (narration: string): Txn => ({
@@ -111,4 +117,14 @@ test("selected: what the user set, then found, or common before any answer", () 
   expect(isSelected(food, {}, found)).toBe(false);
   expect(isSelected(pets, { Pets: false }, found)).toBe(false);
   expect(isSelected(food, { Food: true }, found)).toBe(true);
+});
+
+test("an imported month is removed from every file", () => {
+  const files = [
+    { path: "one.csv", months: ["2026-07"] },
+    { path: "wide.csv", months: ["2026-07", "2026-08"] },
+  ];
+  expect(withoutMonth(files, "2026-07")).toEqual([
+    { path: "wide.csv", months: ["2026-08"] },
+  ]);
 });

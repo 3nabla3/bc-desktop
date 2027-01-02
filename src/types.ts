@@ -36,6 +36,14 @@ export type Ledger = {
   balances: Balance[];
   prices: Price[];
   errors: string[];
+  openings: Opening[];
+};
+// At most one per account. `problem`: why Beanbook can't edit it.
+export type Opening = {
+  account: string;
+  date: string;
+  amount: Amount | null;
+  problem: string | null;
 };
 
 // Mirrors src-tauri/src/project.rs. Files the rows with exactly this payee and description.
@@ -69,10 +77,28 @@ export type ChecklistItem = {
   importer: string;
   files: number;
   problems: string[];
+  opening: OpeningCheck | null;
 };
+// What the import found about the account's opening balance.
+export type OpeningCheck =
+  // The month is older than the ledger: to confirm.
+  | { kind: "move"; opening: Balance }
+  // First import: start from this balance, or import the earlier months first.
+  | {
+      kind: "start";
+      opening: Balance;
+      current: Amount;
+      earlier_month: string | null;
+    }
+  // First import of files without balances.
+  | { kind: "ask"; date: string; currency: string }
+  // Only a warning. The closing balance minus the ledger's, and the last transaction before the month.
+  | { kind: "differs"; difference: Amount; last: string | null };
 export type Prepared = {
   files: ImportFile[];
   unrecognized: string[];
+  // Files with nothing for the month.
+  skipped: StatementFile[];
   errors: string[];
   transfers: Transfer[];
   checklist: ChecklistItem[];
