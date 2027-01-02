@@ -1,10 +1,30 @@
-use super::Extracted;
+use super::{CAD, Extracted, suggest};
 use crate::model::{Amount, Open, Posting, Txn};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 const HEADER: &str = "Filter,Date,Description,Sub-description,Status,Type of Transaction,Amount,Associated card number";
+
+pub fn detect(_file_name: &str, content: &str) -> Option<Result<Open, String>> {
+    content.starts_with(HEADER).then(|| {
+        let first = csv::Reader::from_reader(content.as_bytes())
+            .into_records()
+            .next()
+            .ok_or("no rows")?
+            .map_err(|e| e.to_string())?;
+        let last4 = first
+            .get(7)
+            .and_then(|card| card.strip_prefix("************"))
+            .ok_or("no card number on the first row")?;
+        Ok(suggest(
+            "scotia-visa",
+            "Liabilities:Scotia:Visa",
+            Some(CAD),
+            &[("card-last4", last4)],
+        ))
+    })
+}
 
 pub fn identify(_file_name: &str, content: &str, open: &Open) -> bool {
     let Some(last4) = open.meta.get("card-last4") else {

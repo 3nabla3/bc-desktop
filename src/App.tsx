@@ -7,12 +7,13 @@ import StartScreen from "./StartScreen";
 import Wizard from "./Wizard";
 import ProjectView from "./ProjectView";
 import Container from "react-bootstrap/Container";
+import type { StatementFile } from "./types";
 
 // Which screen is shown. `project` is the path of the open .beanbook file.
 export type Screen =
   | { kind: "start"; message?: string }
   | { kind: "wizard" }
-  | { kind: "project"; project: string };
+  | { kind: "project"; project: string; setupFiles: StatementFile[] };
 
 function App() {
   const [version, setVersion] = useState("");
@@ -22,10 +23,10 @@ function App() {
   screenRef.current = screen;
 
   // Validates and remembers the project; on error, back to the start screen with the message.
-  async function openProject(path: string) {
+  async function openProject(path: string, setupFiles: StatementFile[] = []) {
     try {
       await invoke("open_project", { path });
-      setScreen({ kind: "project", project: path });
+      setScreen({ kind: "project", project: path, setupFiles });
     } catch (e) {
       setScreen({ kind: "start", message: String(e) });
     }
@@ -69,7 +70,7 @@ function App() {
         {screen.kind === "start" && (
           <StartScreen
             message={screen.message}
-            onOpen={openProject}
+            onOpen={(path) => openProject(path)}
             onNew={() => setScreen({ kind: "wizard" })}
           />
         )}
@@ -80,7 +81,11 @@ function App() {
           />
         )}
         {screen.kind === "project" && (
-          <ProjectView project={screen.project} onClose={closeProject} />
+          <ProjectView
+            project={screen.project}
+            setupFiles={screen.setupFiles}
+            onClose={closeProject}
+          />
         )}
       </Container>
       <footer className="mt-auto px-2 pb-2 small text-body-secondary">

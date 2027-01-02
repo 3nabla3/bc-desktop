@@ -4,6 +4,21 @@ A desktop app for [Beancount](https://beancount.github.io/) ledgers. It creates
 projects, imports statements, manages accounts, and opens the ledger's reports in
 Fava.
 
+## Setting up a project
+
+"New project" starts from your statements: drop them, check the accounts Beanbook
+recognized, choose your categories, then create the project. Each recognized account gets
+its importer fields and, when the file has a running balance, its starting balance, written
+against `Equity:Opening-Balances`. Accounts can also be added by hand, and statements are
+optional.
+
+With Ollama (see [Suggested categories](#suggested-categories)), the model sorts the
+merchants of your statements into a fixed list of categories, and those it is sure about are
+selected. It can't invent a category. Without Ollama, a few common ones are selected.
+
+The project then offers to import the files you dropped, one month at a time. A file that
+covers several months only sets up its account.
+
 ## Importing
 
 Imports are monthly: pick a month and drop its files. Nothing is written until every

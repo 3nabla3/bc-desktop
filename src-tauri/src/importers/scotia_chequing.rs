@@ -1,10 +1,31 @@
-use super::Extracted;
+use super::{CAD, Extracted, RENAMED, suggest};
 use crate::model::{Amount, Balance, Open, Posting, Txn};
 use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 const HEADER: &str = "Filter,Date,Description,Sub-description,Type of Transaction,Amount,Balance";
+
+/// `<name>_<last 4 digits>_<date>.csv` -> the digits.
+fn last4(file_name: &str) -> Option<&str> {
+    let (_, rest) = file_name.split_once('_')?;
+    let (middle, _) = rest.rsplit_once('_')?;
+    middle
+        .split('_')
+        .find(|part| part.len() == 4 && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn detect(file_name: &str, content: &str) -> Option<Result<Open, String>> {
+    content.starts_with(HEADER).then(|| {
+        let last4 = last4(file_name).ok_or(RENAMED)?;
+        Ok(suggest(
+            "scotia-chequing",
+            "Assets:Scotia:Chequing",
+            Some(CAD),
+            &[("account-last4", last4)],
+        ))
+    })
+}
 
 pub fn identify(file_name: &str, content: &str, open: &Open) -> bool {
     let Some(last4) = open.meta.get("account-last4") else {

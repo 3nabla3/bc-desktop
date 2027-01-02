@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useModelDownload } from "./modelDownload";
+import { useOllama } from "./modelDownload";
 import {
   answered,
   corrected,
@@ -10,13 +10,7 @@ import {
   nextRow,
   type Picks,
 } from "./suggestionQueue";
-import type {
-  ImportFile,
-  SuggestError,
-  Suggestion,
-  SuggestionStatus,
-  Txn,
-} from "./types";
+import type { ImportFile, SuggestError, Suggestion, Txn } from "./types";
 
 export type Row = { file: ImportFile; transaction: Txn; accounts: string[] };
 
@@ -55,25 +49,11 @@ export function useSuggestions(props: {
     [rows],
   );
   const [queue, setQueue] = useState(EMPTY_QUEUE);
-  // Null while checking.
-  const [status, setStatus] = useState<SuggestionStatus | null>(null);
+  const { status, setStatus, check, download } = useOllama();
   // Why the queue is paused.
   const [failure, setFailure] = useState("");
   // Until an answer comes, Ollama may still be loading the model.
   const [isFirst, setIsFirst] = useState(true);
-  const download = useModelDownload();
-
-  function check() {
-    setStatus(null);
-    invoke<SuggestionStatus>("suggestion_status").then(setStatus, () =>
-      setStatus("ollama_missing"),
-    );
-  }
-
-  // When the screen opens, and when the download ends.
-  useEffect(() => {
-    if (!download.isRunning) check();
-  }, [download.isRunning]);
 
   useEffect(() => {
     if (status !== "ready" || failure || isStopped) return;

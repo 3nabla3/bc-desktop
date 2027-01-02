@@ -1,14 +1,16 @@
 //! Creates a new project folder (onboarding wizard).
 
 use crate::accounts::{valid_currency, validate_open};
-use crate::model::{Open, quote};
+use crate::import::{OPENING_BALANCES, UNCATEGORIZED, holds_money, write_journals};
+use crate::importers::{IMPORTERS, Importer};
+use crate::model::{Amount, Balance, Open, Posting, Txn, quote};
 use crate::project::{EXTENSION, FORMAT, ProjectFile};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const ALWAYS: &[&str] = &["Equity:Opening-Balances", "Expenses:Uncategorized"];
+const ALWAYS: &[&str] = &[OPENING_BALANCES, UNCATEGORIZED];
 
 fn slug(title: &str) -> String {
     let s: String = title
@@ -71,9 +73,53 @@ pub fn project_folder(parent: String, title: String) -> Option<String> {
         .map(|root| root.to_string_lossy().into_owned())
 }
 
+/// Each balance is in an asset or liability account of `accounts`, once, in a currency it takes.
+fn check_balances(balances: &[Balance], accounts: &[Open]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for Balance {
+        account, amount, ..
+    } in balances
+    {
+        let open = accounts
+            .iter()
+            .find(|o| o.account == *account)
+            .filter(|_| holds_money(account))
+            .ok_or(format!("{account} can't have a starting balance"))?;
+        let currency = &amount.currency;
+        if !valid_currency(currency)
+            || !(open.currencies.is_empty() || open.currencies.contains(currency))
+        {
+            return Err(format!("{account} can't have a balance in {currency:?}"));
+        }
+        if !seen.insert(account) {
+            return Err(format!("{account} has two starting balances"));
+        }
+    }
+    Ok(())
+}
+
+/// What `balance` needs to be true from `date` on.
+fn opening_transaction(date: NaiveDate, balance: Balance) -> Txn {
+    let Balance {
+        account, amount, ..
+    } = balance;
+    let other = Amount::new(-amount.number, &amount.currency);
+    Txn {
+        date,
+        flag: '*',
+        payee: None,
+        narration: "Starting balance".into(),
+        meta: BTreeMap::new(),
+        postings: vec![
+            Posting::new(&account, Some(amount)),
+            Posting::new(OPENING_BALANCES, Some(other)),
+        ],
+    }
+}
+
 /// Scaffold a project in a subfolder of `parent` named after `title` (must be empty or
-/// missing). `accounts` and `categories` are opens built by the wizard. Returns the
-/// `.beanbook` path.
+/// missing). `accounts` and `categories` are opens built by the wizard, and `balances` what
+/// was in the accounts on `start_date`, whatever their own date. Returns the `.beanbook` path.
 #[tauri::command]
 pub fn create_project(
     parent: String,
@@ -82,6 +128,7 @@ pub fn create_project(
     start_date: NaiveDate,
     accounts: Vec<Open>,
     categories: Vec<Open>,
+    balances: Vec<Balance>,
 ) -> Result<String, String> {
     let root = project_root(&parent, &title)?;
     let folder = root.display();
@@ -95,6 +142,7 @@ pub fn create_project(
             return Err(format!("{} is listed twice", o.account));
         }
     }
+    check_balances(&balances, &accounts)?;
     std::fs::create_dir_all(&root).map_err(|e| format!("{folder}: {e}"))?;
     if std::fs::read_dir(&root)
         .map_err(|e| format!("{folder}: {e}"))?
@@ -131,9 +179,17 @@ pub fn create_project(
         format: FORMAT,
         ledger: "ledger.beancount".into(),
     };
-    create(&root.join("ledger.beancount"), &ledger)?;
+    let main = root.join("ledger.beancount");
+    create(&main, &ledger)?;
     create(&root.join("accounts.beancount"), &accounts_text)?;
     create(&root.join("prices.beancount"), "")?;
+    let entries = balances
+        .into_iter()
+        .filter(|b| !b.amount.number.is_zero())
+        .map(|b| opening_transaction(start_date, b).to_beancount())
+        .map(|text| (start_date, start_date, text))
+        .collect();
+    write_journals(&main, entries).map_err(|e| format!("{folder}: {e}"))?;
     create(
         &file,
         &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
@@ -141,10 +197,10 @@ pub fn create_project(
     Ok(file.to_string_lossy().into_owned())
 }
 
-/// Importer names and their required `open` metadata keys, for the forms.
+/// The importers and the metadata each one needs on its `open`, for the forms.
 #[tauri::command]
-pub fn importer_fields() -> Vec<(&'static str, Vec<&'static str>)> {
-    crate::importers::importer_fields()
+pub fn importer_fields() -> &'static [Importer] {
+    IMPORTERS
 }
 
 #[cfg(test)]
@@ -175,6 +231,7 @@ mod tests {
                 &[("importer", "scotia-visa"), ("card-last4", "1234")],
             )],
             vec![open("Expenses:Groceries", &[], &[("description", "Food")])],
+            vec![],
         )
     }
 
@@ -256,5 +313,101 @@ mod tests {
         assert_eq!(project_folder("/x".into(), "..".into()), None);
         let dots = ".".repeat(60) + "a";
         assert_eq!(project_folder("/x".into(), dots), None);
+    }
+
+    const CHEQUING: &str = "Assets:Scotia:Chequing";
+    const VISA: &str = "Liabilities:Scotia:Visa";
+
+    fn run_with(parent: &Path, balances: &[(&str, i64, &str)]) -> Result<String, String> {
+        let start = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let chequing = &[("importer", "scotia-chequing"), ("account-last4", "7350")];
+        let visa = &[("importer", "scotia-visa"), ("card-last4", "4821")];
+        let accounts = [
+            open(CHEQUING, &["CAD"], chequing),
+            open(VISA, &["CAD"], visa),
+            open("Income:Salary", &[], &[]),
+        ];
+        let balances = balances.iter().map(|(account, cents, currency)| Balance {
+            date: start,
+            account: account.to_string(),
+            amount: Amount::new(rust_decimal::Decimal::new(*cents, 2), currency),
+        });
+        create_project(
+            parent.to_string_lossy().into(),
+            "Home".into(),
+            "CAD".into(),
+            start,
+            accounts
+                .map(|o| Open { date: start, ..o })
+                .into_iter()
+                .collect(),
+            vec![],
+            balances.collect(),
+        )
+    }
+
+    #[test]
+    fn starting_balances_then_an_import() {
+        let dir = tempfile::tempdir().unwrap();
+        // The Visa file has a row of the same amount on the same day.
+        let file = run_with(
+            dir.path(),
+            &[(CHEQUING, 120_000, "CAD"), (VISA, -9_400, "CAD")],
+        )
+        .unwrap();
+        let paths = ["scotia-chequing_7350_031426.csv", "scotia-visa.csv"]
+            .map(|name| format!("tests/fixtures/{name}"));
+        let files = crate::import::prepare_import(file.clone(), "2026-03".into(), paths.into())
+            .unwrap()
+            .files;
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| (f.txns.len(), f.duplicates))
+                .collect::<Vec<_>>(),
+            [(6, 0), (5, 0)]
+        );
+        let ledger = crate::import::commit_import(file.clone(), files)
+            .unwrap()
+            .ledger;
+        assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+        let postings = ledger.txns.iter().flat_map(|t| &t.postings);
+        let total: rust_decimal::Decimal = postings
+            .filter(|p| p.account == CHEQUING)
+            .filter_map(|p| Some(p.amount.as_ref()?.number))
+            .sum();
+        assert_eq!(ledger.balances.len(), 1);
+        assert_eq!(total, ledger.balances[0].amount.number);
+
+        // Skipped when bean-check isn't installed (CI).
+        let main = crate::project::load(Path::new(&file))
+            .unwrap()
+            .ledger_path();
+        if let Ok(check) = std::process::Command::new("bean-check").arg(main).output() {
+            let errors = String::from_utf8_lossy(&check.stderr);
+            assert!(check.status.success(), "{errors}");
+        }
+    }
+
+    #[test]
+    fn a_zero_balance_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        run_with(dir.path(), &[(CHEQUING, 0, "CAD")]).unwrap();
+        let journals = std::fs::read_dir(dir.path().join("Home/journals")).unwrap();
+        assert_eq!(journals.count(), 0);
+    }
+
+    #[test]
+    fn refused_balances_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for balances in [
+            &[("Assets:Unknown", 100, "CAD")][..],
+            &[("Income:Salary", 100, "CAD")],
+            &[(CHEQUING, 100, "USD")],
+            &[(CHEQUING, 100, "CAD"), (CHEQUING, 200, "CAD")],
+        ] {
+            assert!(run_with(dir.path(), balances).is_err(), "{balances:?}");
+            assert!(!dir.path().join("Home").exists());
+        }
     }
 }

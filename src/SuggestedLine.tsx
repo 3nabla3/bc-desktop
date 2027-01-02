@@ -1,14 +1,10 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import Badge from "react-bootstrap/Badge";
 import Button from "react-bootstrap/Button";
-import ProgressBar from "react-bootstrap/ProgressBar";
 import Spinner from "react-bootstrap/Spinner";
-import { downloadModel } from "./modelDownload";
+import OllamaSetup from "./OllamaSetup";
+import { isConfident } from "./suggestionQueue";
 import type { Suggestion } from "./types";
 import type { useSuggestions } from "./useSuggestions";
-
-/** On the answer's confidence, not on the top probability. */
-const isConfident = (answer: Suggestion) => answer.confidence >= 0.85;
 
 /** The 3 most likely accounts with their probabilities, best first. */
 export const topAccounts = (answer: Suggestion | null | undefined) =>
@@ -19,8 +15,6 @@ export const topAccounts = (answer: Suggestion | null | undefined) =>
 /** What Enter accepts, if anything. */
 export const acceptedAccount = (answer: Suggestion | null | undefined) =>
   answer && isConfident(answer) ? topAccounts(answer)[0]?.[0] : undefined;
-
-const gigabytes = (bytes: number) => (bytes / 1e9).toFixed(1);
 
 /** The suggestions for the row on screen, or what they are waiting for. */
 export default function SuggestedLine(props: {
@@ -77,48 +71,9 @@ function Progress(
   },
 ) {
   const { status, failure, download } = props;
-  if (download.isRunning) {
-    const { completed, total } = download.progress ?? {
-      completed: 0,
-      total: 0,
-    };
+  if (download.isRunning || (status && status !== "ready"))
     return (
-      <>
-        <p className="mb-1">
-          Downloading the model
-          {total > 0 && `: ${gigabytes(completed)} of ${gigabytes(total)} GB`}
-        </p>
-        <ProgressBar
-          aria-label="Model download"
-          now={total > 0 ? (completed / total) * 100 : 0}
-        />
-      </>
-    );
-  }
-  if (status === "model_missing")
-    return (
-      <>
-        {download.error && <p className="text-danger">{download.error}</p>}
-        <Button size="sm" onClick={downloadModel}>
-          Download model (4.6 GB)
-        </Button>
-      </>
-    );
-  if (status === "ollama_missing")
-    return (
-      <div>
-        Install or start Ollama to get suggestions.{" "}
-        <Button
-          size="sm"
-          variant="link"
-          onClick={() => openUrl("https://ollama.com/download")}
-        >
-          Download Ollama
-        </Button>{" "}
-        <Button size="sm" variant="outline-primary" onClick={props.check}>
-          Check again
-        </Button>
-      </div>
+      <OllamaSetup status={status} download={download} check={props.check} />
     );
   if (failure)
     return (

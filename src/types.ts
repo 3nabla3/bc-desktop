@@ -74,6 +74,24 @@ export type Prepared = {
   transfers: Transfer[];
   checklist: ChecklistItem[];
 };
+// A dropped file and the months ("YYYY-MM") it has rows in, oldest first.
+export type StatementFile = { path: string; months: string[] };
+// An account found in the files dropped in the setup.
+export type Statement = {
+  // The same each time the files are read.
+  id: string;
+  files: StatementFile[];
+  // Suggested, and dated by the first transaction.
+  open: Open;
+  starting_balance: Amount | null;
+  // Those that need a category.
+  txns: Txn[];
+};
+export type Inspected = {
+  statements: Statement[];
+  unrecognized: string[];
+  errors: { path: string; message: string }[];
+};
 export type Committed = { ledger: Ledger; notes: string[] };
 
 // Mirrors src-tauri/src/lifecycle.rs.
@@ -95,3 +113,19 @@ export type Suggestion = {
   probabilities: Record<string, number>;
 };
 export type SuggestError = "model_missing" | { failed: string };
+
+// Mirrors src-tauri/src/importers/mod.rs.
+export type ImporterField = {
+  key: string;
+  label: string;
+  help: string;
+  // "file": read from the file in the setup.
+  kind: "file" | "account" | "text";
+  default: string;
+};
+export type Importer = {
+  name: string;
+  label: string;
+  format: string;
+  fields: ImporterField[];
+};

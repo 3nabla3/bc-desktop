@@ -1,6 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { DownloadProgress } from "./types";
+import type { DownloadProgress, SuggestionStatus } from "./types";
 
 type Download = {
   isRunning: boolean;
@@ -39,4 +39,25 @@ export function downloadModel() {
     (error) =>
       update({ isRunning: false, progress: null, error: String(error) }),
   );
+}
+
+/** Whether the model can answer, and its download. */
+export function useOllama() {
+  // Null while checking.
+  const [status, setStatus] = useState<SuggestionStatus | null>(null);
+  const download = useModelDownload();
+
+  function check() {
+    setStatus(null);
+    invoke<SuggestionStatus>("suggestion_status").then(setStatus, () =>
+      setStatus("ollama_missing"),
+    );
+  }
+
+  // When the screen opens, and when the download ends.
+  useEffect(() => {
+    if (!download.isRunning) check();
+  }, [download.isRunning]);
+
+  return { status, setStatus, check, download };
 }
