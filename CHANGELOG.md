@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Start a new project from your bank statements, with accounts and starting balances filled in
+- Tick "Always use this account" to categorize similar transactions automatically
+- Pick the month to import with arrows and a menu
+- Windows reopen with the size and position you left them
+- .beanbook files show the Beanbook logo on Linux
+
 ## 0.5.0
 
 - Get category suggestions while importing, from an AI model on your computer (needs Ollama)

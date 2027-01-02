@@ -1,6 +1,6 @@
 [package]
 name = "beanbook"
-version = "0.5.0"
+version = "0.6.0"
 description = "Desktop app for Beancount ledgers"
 authors = ["3nabla3"]
 edition = "2024"
