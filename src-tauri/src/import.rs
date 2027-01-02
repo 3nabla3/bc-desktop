@@ -417,15 +417,17 @@ fn first_date(ex: &Extracted) -> NaiveDate {
     dates.min().unwrap_or(ex.latest)
 }
 
-/// What `open` had before its oldest file: the closing balance minus the rows.
+/// What `open` had before its oldest file: its first balance minus the rows up to it.
 fn starting_balance(open: &Open, files: &[&Extracted]) -> Option<Amount> {
     let oldest = files.iter().min_by_key(|ex| (first_date(ex), ex.latest))?;
     // Fund units need a purchase cost, so their balance can't be used.
     let closing = oldest
         .balances
         .iter()
-        .find(|b| b.account == open.account && open.currencies.contains(&b.amount.currency))?;
-    let postings = oldest.txns.iter().flat_map(|t| &t.postings);
+        .filter(|b| b.account == open.account && open.currencies.contains(&b.amount.currency))
+        .min_by_key(|b| b.date)?;
+    let rows = oldest.txns.iter().filter(|t| t.date < closing.date);
+    let postings = rows.flat_map(|t| &t.postings);
     let moved: Decimal = postings
         .filter(|p| p.account == open.account)
         .filter_map(|p| Some(p.amount.as_ref()?.number))

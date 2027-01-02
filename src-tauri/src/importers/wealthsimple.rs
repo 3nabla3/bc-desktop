@@ -1,6 +1,6 @@
-use super::{Extracted, RENAMED, field, suggest};
-use crate::model::{Amount, Balance, Cost, Open, Posting, Txn};
-use chrono::{Days, NaiveDate};
+use super::{Extracted, RENAMED, field, monthly_balances, suggest};
+use crate::model::{Amount, Cost, Open, Posting, Txn};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
@@ -125,8 +125,8 @@ pub fn extract(
         .0;
     let mut txns = Vec::new();
     let mut latest: Option<NaiveDate> = None;
-    // (date, cash balance after that row) of the most recent cash row.
-    let mut last: Option<(NaiveDate, Decimal, String)> = None;
+    // (date, cash balance after that row) of the cash rows.
+    let mut balances = Vec::new();
     for (i, rec) in csv::Reader::from_reader(content.as_bytes())
         .records()
         .enumerate()
@@ -146,10 +146,7 @@ pub fn extract(
         }
         let amount: Decimal = rec[3].parse().map_err(|e| err(&e))?;
         let balance: Decimal = rec[4].parse().map_err(|e| err(&e))?;
-        // Rows are oldest first, so the last row of the latest day wins.
-        if last.as_ref().is_none_or(|(d, _, _)| date >= *d) {
-            last = Some((date, balance, currency.to_string()));
-        }
+        balances.push((date, Amount::new(balance, currency)));
 
         let (payee, narration, mut meta) = describe(description);
         meta.insert("type".into(), kind.to_string());
@@ -196,24 +193,25 @@ pub fn extract(
             postings,
         });
     }
-    let (date, balance, currency) = last.ok_or("no cash rows")?;
+    if balances.is_empty() {
+        return Err("no cash rows".into());
+    }
+    // Rows are oldest first: this keeps their order within a day.
+    balances.sort_by_key(|(date, _)| *date);
     Ok(Extracted {
         account: open.account.clone(),
         importer: "wealthsimple".into(),
         txns,
-        balances: vec![Balance {
-            date: date + Days::new(1),
-            account: open.account.clone(),
-            amount: Amount::new(balance, &currency),
-        }],
+        balances: monthly_balances(&open.account, balances),
         prices: vec![],
-        latest: latest.unwrap_or(date),
+        latest: latest.ok_or("no rows")?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Balance;
 
     const NAME: &str = "TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-01.csv";
     const FILE: &str = include_str!(
@@ -348,8 +346,14 @@ mod tests {
 
         let ex = extract(OVERLAP_NAME, OVERLAP, &open("ZZ1234567CAD"), &[]).unwrap();
         assert_eq!(ex.txns.len(), 3);
-        assert_eq!(ex.balances[0].date, d(4, 3));
-        assert_eq!(ex.balances[0].amount, amt("722.29", "CAD").unwrap());
+        let balances: Vec<_> = ex.balances.iter().map(|b| (b.date, &b.amount)).collect();
+        assert_eq!(
+            balances,
+            [
+                (d(3, 21), &amt("822.29", "CAD").unwrap()),
+                (d(4, 3), &amt("722.29", "CAD").unwrap())
+            ]
+        );
     }
 
     #[test]

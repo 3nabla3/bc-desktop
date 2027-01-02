@@ -1,9 +1,10 @@
 //! Importers for CSV files, and for PDFs through the text of `pdf::text`. Each one is matched to an account by the `importer:`
 //! metadata on its `open` directive.
 
-use crate::model::{Balance, Open, Price, Txn};
-use chrono::NaiveDate;
+use crate::model::{Amount, Balance, Open, Price, Txn};
+use chrono::{Datelike, Days, NaiveDate};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 mod adp_paystub;
 mod desjardins;
@@ -23,7 +24,7 @@ pub struct Extracted {
     /// In both, `postings[0]` is the dedup key: the posting on `account`, or
     /// for a pay stub the bank deposit.
     pub txns: Vec<Txn>,
-    /// One per balance-column file, dated the day after its latest row.
+    /// With a balance column, one per month with rows, dated the day after that month's last row.
     pub balances: Vec<Balance>,
     pub prices: Vec<Price>,
     /// Date of the latest row, used to name the archived copy.
@@ -300,6 +301,25 @@ pub fn detect(file_name: &str, content: &str) -> Option<Result<Open, String>> {
 pub fn of(open: &Open) -> Option<&'static Importer> {
     let name = open.meta.get("importer")?;
     IMPORTERS.iter().find(|i| i.name == name)
+}
+
+/// The balance after the last row of each month, dated the day after it. `rows` are oldest first.
+fn monthly_balances(
+    account: &str,
+    rows: impl IntoIterator<Item = (NaiveDate, Amount)>,
+) -> Vec<Balance> {
+    // The last value of a key wins.
+    let last: BTreeMap<(i32, u32), (NaiveDate, Amount)> = rows
+        .into_iter()
+        .map(|(date, amount)| ((date.year(), date.month()), (date, amount)))
+        .collect();
+    last.into_values()
+        .map(|(date, amount)| Balance {
+            date: date + Days::new(1),
+            account: account.into(),
+            amount,
+        })
+        .collect()
 }
 
 /// ADP Canada and Desjardins only print dollar signs.

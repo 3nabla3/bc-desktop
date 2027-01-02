@@ -1,6 +1,6 @@
-use super::{Extracted, RENAMED, suggest};
-use crate::model::{Amount, Balance, Open, Posting, Txn};
-use chrono::{Days, NaiveDate, NaiveDateTime};
+use super::{Extracted, RENAMED, monthly_balances, suggest};
+use crate::model::{Amount, Open, Posting, Txn};
+use chrono::{NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap};
 
@@ -49,8 +49,8 @@ pub fn extract(
     let (currency, end) = parse_name(file_name).ok_or("bad Wise file name")?;
     let fees_account = open.meta.get("fees");
     let mut txns = Vec::new();
-    // (time, date, balance after that row) of the most recent row.
-    let mut last: Option<(NaiveDateTime, NaiveDate, Decimal)> = None;
+    // (time, (date, balance after that row))
+    let mut balances = Vec::new();
     for (i, row) in csv::Reader::from_reader(content.as_bytes())
         .deserialize::<HashMap<String, String>>()
         .enumerate()
@@ -77,9 +77,7 @@ pub fn extract(
         let amount = num("Amount")?;
         let fees = num("Total fees")?;
         let balance = num("Running Balance")?;
-        if last.is_none_or(|(t, _, _)| time > t) {
-            last = Some((time, date, balance));
-        }
+        balances.push((time, (date, Amount::new(balance, currency))));
 
         let kind = col("Transaction Details Type");
         let top_up = kind == "MONEY_ADDED";
@@ -135,28 +133,25 @@ pub fn extract(
             postings,
         });
     }
-    let balances = last
-        .iter()
-        .map(|&(_, date, balance)| Balance {
-            date: date + Days::new(1),
-            account: open.account.clone(),
-            amount: Amount::new(balance, currency),
-        })
-        .collect();
+    // Rows are newest first, also within the same time.
+    balances.reverse();
+    balances.sort_by_key(|(time, _)| *time);
+    // An empty statement is dated by the end of its period.
+    let latest = balances.last().map_or(end, |(_, (date, _))| *date);
     Ok(Extracted {
         account: open.account.clone(),
         importer: "wise".into(),
         txns,
-        balances,
+        balances: monthly_balances(&open.account, balances.into_iter().map(|(_, row)| row)),
         prices: vec![],
-        // An empty statement is dated by the end of its period.
-        latest: last.map_or(end, |(_, d, _)| d),
+        latest,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Balance;
 
     const NAME: &str = "statement_12345678_CAD_2026-03-01_2026-03-31.csv";
     const FILE: &str =
@@ -271,8 +266,14 @@ mod tests {
 
         let ex = extract(OVERLAP_NAME, OVERLAP, &o, &[]).unwrap();
         assert_eq!(ex.txns[0].narration, "Cafe Luna, Montreal");
-        assert_eq!(ex.balances[0].date, d(4, 6));
-        assert_eq!(ex.balances[0].amount, cad("456.03").unwrap());
+        let balances: Vec<_> = ex.balances.iter().map(|b| (b.date, &b.amount)).collect();
+        assert_eq!(
+            balances,
+            [
+                (d(3, 29), &cad("464.03").unwrap()),
+                (d(4, 6), &cad("456.03").unwrap())
+            ]
+        );
     }
 
     #[test]
