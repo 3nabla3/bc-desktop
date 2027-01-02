@@ -36,6 +36,25 @@ statements. When the amounts match and the dates are at most 3 days apart, it be
 transaction, with the later date in `transfer-date`. Keep that metadata: it is how the
 later side is recognized as a duplicate.
 
+### Imported months
+
+The project page shows a calendar of the months you imported:
+
+- Imported: every account with an importer was imported, after the month ended.
+- Partly imported: an account is missing, or was imported before the month ended.
+- Missed: nothing was imported, but an older month was.
+- Not imported: before the first imported month, or not over yet.
+
+Click a month to see the files used for each account, or to import what is missing. The
+import doesn't ask again for the accounts already imported.
+
+Each import records its month in the project's `.beanbook` file: for each account, the day
+and the names of its files, or that it had none. Only this record counts, so transactions
+you add or delete by hand change nothing in the calendar.
+
+Months imported with Beanbook 0.6.3 or older aren't recorded. To record one, drop its
+files again and click "Mark as imported": no transactions are written.
+
 ### Opening balances
 
 An account's opening balance is right under its `open` in `accounts.beancount`. One in a

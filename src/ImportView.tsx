@@ -8,6 +8,7 @@ import Card from "react-bootstrap/Card";
 import Form from "react-bootstrap/Form";
 import Stack from "react-bootstrap/Stack";
 import Table from "react-bootstrap/Table";
+import { isDone } from "./importedMonths";
 import MonthPicker from "./MonthPicker";
 import { currentMonth, monthName, monthRange, shiftMonth } from "./months";
 import OpeningLine from "./OpeningLine";
@@ -18,6 +19,7 @@ import type {
   ChecklistItem,
   Committed,
   ImportFile,
+  Imports,
   Ledger,
   Prepared,
 } from "./types";
@@ -33,11 +35,18 @@ export default function ImportView(props: {
   project: string;
   /** Null until loaded. Each new one prepares again. */
   ledger: Ledger | null;
+  /** Null until loaded. */
+  imports: Imports | null;
   /** Changes when a rule is removed, which prepares again. */
   removedRules: number;
   /** To start with, instead of last month without files. */
   start: { month: string; paths: string[] } | null;
-  onImport: (prepared: Prepared, openings: Balance[], month: string) => void;
+  onImport: (
+    prepared: Prepared,
+    openings: Balance[],
+    month: string,
+    noFile: string[],
+  ) => void;
   onCommitted: (c: Committed, month: string) => void;
 }) {
   const [prepared, setPrepared] = useState<Prepared | null>(null);
@@ -50,7 +59,7 @@ export default function ImportView(props: {
   // Files and folders given so far.
   const [given, setGiven] = useState<string[]>(props.start?.paths ?? []);
   // Accounts ticked "No file this month".
-  const [noFile, setNoFile] = useState<string[]>([]);
+  const [ticked, setTicked] = useState<string[]>([]);
   const [choices, setChoices] = useState(NO_CHOICES);
 
   // Not importable until prepared again: that would save the removed rule back.
@@ -88,14 +97,14 @@ export default function ImportView(props: {
 
   function clear() {
     setGiven([]);
-    setNoFile([]);
+    setTicked([]);
     setChoices(NO_CHOICES);
     setPrepared(null);
   }
 
   function changeMonth(value: string) {
     setMonth(value);
-    setNoFile([]);
+    setTicked([]);
     setChoices(NO_CHOICES);
     // The old month's files must not be importable while the new one is prepared.
     setPrepared(null);
@@ -111,6 +120,11 @@ export default function ImportView(props: {
     };
   }, []);
 
+  // Without accounts that left the ledger since: these get recorded.
+  const noFile = ticked.filter((account) =>
+    prepared?.checklist.some((c) => c.account === account),
+  );
+
   async function pick() {
     const files = await open({ directory: false, multiple: true });
     if (files) add(files);
@@ -125,7 +139,7 @@ export default function ImportView(props: {
   async function start() {
     if (!prepared) return;
     if (prepared.files.some((f) => f.needs_account.some(Boolean)))
-      return props.onImport(prepared, openings, month);
+      return props.onImport(prepared, openings, month, noFile);
     setError("");
     // Clear first: a second click (or a failed retry) must never append twice.
     clear();
@@ -133,7 +147,9 @@ export default function ImportView(props: {
       props.onCommitted(
         await invoke<Committed>("commit_import", {
           project: props.project,
+          month,
           files: prepared.files,
+          noFile,
           openings,
         }),
         month,
@@ -143,14 +159,28 @@ export default function ImportView(props: {
     }
   }
 
-  // Accounts neither ready nor ticked, or with an opening balance to settle.
+  const isAlreadyImported = (account: string) =>
+    isDone(props.imports?.[month]?.[account], month);
+  // Accounts neither ready, ticked nor already imported, or with an opening balance to settle.
   const left = (prepared?.checklist ?? []).filter(
     (c) =>
       c.problems.length ||
-      !(c.files || noFile.includes(c.account)) ||
+      !(
+        c.files ||
+        noFile.includes(c.account) ||
+        isAlreadyImported(c.account)
+      ) ||
       isUndecided(c),
   ).length;
   const anyNew = prepared?.files.some(hasNew) || openings.length > 0;
+  // Nothing to write, but the month or some of its accounts aren't recorded yet.
+  const isOnlyToMark =
+    left === 0 &&
+    !anyNew &&
+    [...(prepared?.files ?? []).map((file) => file.account), ...noFile].some(
+      (account) => !isAlreadyImported(account),
+    );
+  const canImport = left === 0 && (anyNew || isOnlyToMark);
 
   return (
     <Card>
@@ -228,6 +258,8 @@ export default function ImportView(props: {
                               onChangeMonth={changeMonth}
                             />
                           </>
+                        ) : isAlreadyImported(c.account) ? (
+                          <span className="text-success">Already imported</span>
                         ) : (
                           <Stack direction="horizontal" gap={3}>
                             Missing
@@ -236,7 +268,7 @@ export default function ImportView(props: {
                               label="No file this month"
                               checked={noFile.includes(c.account)}
                               onChange={(e) =>
-                                setNoFile(
+                                setTicked(
                                   e.target.checked
                                     ? [...noFile, c.account]
                                     : noFile.filter((a) => a !== c.account),
@@ -336,13 +368,13 @@ export default function ImportView(props: {
               </Table>
             )}
             <Stack direction="horizontal" gap={2}>
-              <Button onClick={start} disabled={left > 0 || !anyNew}>
-                Import
+              <Button onClick={start} disabled={!canImport}>
+                {isOnlyToMark ? "Mark as imported" : "Import"}
               </Button>
               <Button variant="secondary" onClick={clear}>
                 Clear
               </Button>
-              {(left > 0 || !anyNew) && (
+              {!canImport && (
                 <span className="text-body-secondary">
                   {left > 0
                     ? `${left} account${left > 1 ? "s" : ""} left`

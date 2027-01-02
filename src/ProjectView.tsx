@@ -11,6 +11,7 @@ import SplitButton from "react-bootstrap/SplitButton";
 import Table from "react-bootstrap/Table";
 import AccountModal from "./AccountModal";
 import CategorizeView from "./CategorizeView";
+import ImportCalendar from "./ImportCalendar";
 import ImportView from "./ImportView";
 import ReportsCard from "./ReportsCard";
 import RulesCard from "./RulesCard";
@@ -19,6 +20,7 @@ import { withoutMonth } from "./setup";
 import type {
   Balance,
   Committed,
+  Imports,
   Ledger,
   Open,
   Prepared,
@@ -49,6 +51,7 @@ function OpenProject(props: ProjectViewProps) {
     prepared: Prepared;
     openings: Balance[];
     month: string;
+    noFile: string[];
   } | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
   // Those still to import.
@@ -59,6 +62,9 @@ function OpenProject(props: ProjectViewProps) {
     month: string;
     paths: string[];
   } | null>(null);
+  // Null until loaded.
+  const [imports, setImports] = useState<Imports | null>(null);
+  const [importsError, setImportsError] = useState("");
   // How many times a rule was removed here.
   const [removedRules, setRemovedRules] = useState(0);
   const importCard = useRef<HTMLDivElement>(null);
@@ -109,6 +115,24 @@ function OpenProject(props: ProjectViewProps) {
     };
   }, [props.project]);
 
+  useEffect(() => {
+    if (!ledger) return;
+    let isLatest = true;
+    invoke<Imports>("load_imports", { project: props.project }).then(
+      (loaded) => {
+        if (!isLatest) return;
+        setImports(loaded);
+        setImportsError("");
+      },
+      (e) => {
+        if (isLatest) setImportsError(String(e));
+      },
+    );
+    return () => {
+      isLatest = false;
+    };
+  }, [props.project, ledger]);
+
   function startImport(month: string, paths: string[]) {
     setImportStart((old) => ({ key: (old?.key ?? 0) + 1, month, paths }));
     importCard.current?.scrollIntoView();
@@ -148,6 +172,8 @@ function OpenProject(props: ProjectViewProps) {
         <CategorizeView
           project={props.project}
           prepared={importing.prepared}
+          month={importing.month}
+          noFile={importing.noFile}
           openings={importing.openings}
           opens={ledger?.opens ?? []}
           onDone={(c) => committed(c, importing.month)}
@@ -214,6 +240,13 @@ function OpenProject(props: ProjectViewProps) {
         onDismiss={() => setSetupFiles([])}
       />
 
+      <ImportCalendar
+        ledger={ledger}
+        imports={imports}
+        error={importsError}
+        onImport={(month) => startImport(month, [])}
+      />
+
       {reportsCard}
 
       <Card className="mb-4">
@@ -271,10 +304,11 @@ function OpenProject(props: ProjectViewProps) {
           key={importStart?.key}
           project={props.project}
           ledger={ledger}
+          imports={imports}
           removedRules={removedRules}
           start={importStart}
-          onImport={(prepared, openings, month) =>
-            setImporting({ prepared, openings, month })
+          onImport={(prepared, openings, month, noFile) =>
+            setImporting({ prepared, openings, month, noFile })
           }
           onCommitted={committed}
         />

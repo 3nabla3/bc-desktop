@@ -50,6 +50,9 @@ const withGuess = (transaction: Txn, guess: Suggestion | undefined): Txn =>
 export default function CategorizeView(props: {
   project: string;
   prepared: Prepared;
+  month: string;
+  /** Accounts ticked "No file this month". */
+  noFile: string[];
   /** Chosen on the Import card. */
   openings: Balance[];
   opens: Open[];
@@ -166,7 +169,9 @@ export default function CategorizeView(props: {
       props.onDone(
         await invoke<Committed>("commit_import", {
           project: props.project,
+          month: props.month,
           files: pickedFiles(),
+          noFile: props.noFile,
           openings: props.openings,
           rules,
         }),

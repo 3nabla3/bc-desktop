@@ -5,7 +5,7 @@ use crate::importers::{Extracted, Kind};
 use crate::ledger::Ledger;
 use crate::model::{Amount, Balance, Open, Posting, Price, Txn};
 use crate::openings::{self, OpeningCheck};
-use crate::project::Rule;
+use crate::project::{ImportRecord, Imports, Rule};
 use crate::{accounts, importers, ledger, pdf, project};
 use chrono::{Datelike, Months, NaiveDate, TimeDelta};
 use rust_decimal::Decimal;
@@ -1235,12 +1235,42 @@ fn with_accounts(files: Vec<ImportFile>, ledger: &Ledger) -> Vec<ImportFile> {
         .collect()
 }
 
-/// `openings` are the opening balances to set, zero to remove one. `rules` replace the project's
-/// saved ones, None keeps them.
+/// `imports` with what `month` used on `day`, added to what it has: `files`, and the accounts of
+/// `no_file`, ticked "No file this month".
+fn with_import(
+    imports: Imports,
+    month: &str,
+    day: NaiveDate,
+    files: &[ImportFile],
+    no_file: &[String],
+) -> Imports {
+    let used = files
+        .iter()
+        .map(|f| (&f.account, Some(name_of(Path::new(&f.path)))));
+    let ticked = no_file.iter().map(|account| (account, None));
+    used.chain(ticked)
+        .fold(imports, |mut imports, (account, name)| {
+            let accounts = imports.entry(month.into()).or_default();
+            let record = accounts
+                .entry(account.clone())
+                .or_insert(ImportRecord { day, files: vec![] });
+            record.day = day;
+            record
+                .files
+                .extend(name.filter(|name| !record.files.contains(name)));
+            imports
+        })
+}
+
+/// Also records the import of `month` (`YYYY-MM`), with the accounts of `no_file` ticked "No file
+/// this month". `openings` are the opening balances to set, zero to remove one. `rules` replace
+/// the project's saved ones, None keeps them.
 #[tauri::command]
 pub fn commit_import(
     project: String,
+    month: String,
     files: Vec<ImportFile>,
+    no_file: Vec<String>,
     openings: Vec<Balance>,
     rules: Option<Vec<Rule>>,
 ) -> Result<Committed, String> {
@@ -1248,15 +1278,20 @@ pub fn commit_import(
     let main = project.ledger_path();
     let ledger = ledger::load(&main);
     accounts::writable(&ledger)?;
+    let today = chrono::Local::now().date_naive();
+    let settings = &mut project.settings;
+    settings.imports = with_import(
+        std::mem::take(&mut settings.imports),
+        &month,
+        today,
+        &files,
+        &no_file,
+    );
+    settings.rules = rules.unwrap_or(std::mem::take(&mut settings.rules));
     let mut notes = commit(&main, &ledger, &join_picked(files), &openings)?;
-    if let Some(rules) = rules
-        && rules != project.settings.rules
-    {
-        project.settings.rules = rules;
-        // Not an error: the transactions are written, and a retry would import them twice.
-        if let Err(e) = project::save(&project) {
-            notes.push(format!("rules not saved: {e}"));
-        }
+    // Not an error: the transactions are written, and a retry would import them twice.
+    if let Err(e) = project::save(&project) {
+        notes.push(format!("rules and imported month not saved: {e}"));
     }
     Ok(Committed {
         ledger: ledger::load(&main),
@@ -1804,6 +1839,7 @@ mod tests {
 2026-04-01 open Assets:Later  CAD
   importer: "wise"
 "#;
+    const MONTH: &str = "2026-03";
     const SALARY: &str = "Income:Northwind:Salary";
     const STUBS: [&str; 2] = ["Pay Date 2026-03-02.pdf", "Pay Date 2026-03-16.pdf"];
     /// (file, new rows, duplicates) when all are dropped at once.
@@ -1843,7 +1879,7 @@ mod tests {
             .into_iter()
             .map(|n| format!("tests/fixtures/{n}"))
             .collect();
-        prepare_import(project.into(), "2026-03".into(), paths).unwrap()
+        prepare_import(project.into(), MONTH.into(), paths).unwrap()
     }
 
     /// (file, new rows, duplicates) for each prepared file.
@@ -1905,9 +1941,16 @@ mod tests {
         };
         assert_eq!(sorted(&stubs_last), sorted(&prepared));
 
-        let ledger = commit_import(project.clone(), prepared.files, vec![], None)
-            .unwrap()
-            .ledger;
+        let ledger = commit_import(
+            project.clone(),
+            MONTH.into(),
+            prepared.files,
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap()
+        .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
         assert_eq!((ledger.txns.len(), ledger.prices.len()), (26, 1));
         let again = drop_files(&project, names);
@@ -1930,7 +1973,15 @@ mod tests {
         };
         let commit = |name, rules| {
             let prepared = drop_files(&project, [name]);
-            let committed = commit_import(project.clone(), prepared.files, vec![], rules).unwrap();
+            let committed = commit_import(
+                project.clone(),
+                MONTH.into(),
+                prepared.files,
+                vec![],
+                vec![],
+                rules,
+            )
+            .unwrap();
             (committed.ledger.txns.len(), committed.notes)
         };
         let saved = || drop_files(&project, []).rules;
@@ -1945,7 +1996,10 @@ mod tests {
         let (after, notes) = commit(MARCH[5].0, Some(vec![rule("b")]));
         assert!(after > before);
         let note = notes.last().unwrap();
-        assert!(note.starts_with("rules not saved: "), "{note}");
+        assert!(
+            note.starts_with("rules and imported month not saved: "),
+            "{note}"
+        );
         assert_eq!(saved(), [rule("a")]);
     }
 
@@ -1987,7 +2041,15 @@ mod tests {
         assert!(item(&prepared, SALARY).problems.is_empty());
         let new = |p: &Prepared| p.files.iter().map(|f| f.txns.len()).collect::<Vec<_>>();
         assert_eq!(new(&prepared), [1, 1, 5]);
-        commit_import(project.clone(), prepared.files, vec![], None).unwrap();
+        commit_import(
+            project.clone(),
+            MONTH.into(),
+            prepared.files,
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap();
         assert_eq!(new(&twice()), [0, 0, 0]);
         // With one deposit, the second stub is a copy.
         let copied = prepare(format!("tests/fixtures/{}", MARCH[0].0));
@@ -2178,9 +2240,16 @@ mod tests {
         }
 
         fn commit(&self, files: Vec<ImportFile>) -> Ledger {
-            let ledger = commit_import(self.project.clone(), files, vec![], None)
-                .unwrap()
-                .ledger;
+            let ledger = commit_import(
+                self.project.clone(),
+                MONTH.into(),
+                files,
+                vec![],
+                vec![],
+                None,
+            )
+            .unwrap()
+            .ledger;
             assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
             ledger
         }
@@ -2592,9 +2661,16 @@ mod tests {
                 assert!(c.problems.is_empty(), "{month}: {c:?}");
             }
             let project = self.project.clone();
-            let ledger = commit_import(project, prepared.files, openings, None)
-                .unwrap()
-                .ledger;
+            let ledger = commit_import(
+                project,
+                month.into(),
+                prepared.files,
+                vec![],
+                openings,
+                None,
+            )
+            .unwrap()
+            .ledger;
             assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
             ledger
         }
@@ -2887,10 +2963,114 @@ mod tests {
         std::fs::create_dir(&journal).unwrap();
         let july = books.prepare_month("2026-07", &[file]);
         let openings = vec![balance_of(CHEQUING, d(7, 1), 500)];
-        assert!(commit_import(books.project.clone(), july.files, openings, None).is_err());
+        assert!(
+            commit_import(
+                books.project.clone(),
+                "2026-07".into(),
+                july.files,
+                vec![],
+                openings,
+                None
+            )
+            .is_err()
+        );
         assert_eq!(accounts().unwrap(), before);
         std::fs::remove_dir(&journal).unwrap();
         assert_balanced(&books.import_month("2026-07", &[file]));
+    }
+
+    #[test]
+    fn importing_a_month_again_merges_its_record() {
+        let books = Books::new();
+        let (files, _) = books.prepare(&[(CHEQUING, &[(d(3, 5), 100)])]);
+        let named = |path: &str| ImportFile {
+            path: path.into(),
+            ..files[0].clone()
+        };
+        let record = |day, files: &[&str]| ImportRecord {
+            day,
+            files: files.iter().map(|name| name.to_string()).collect(),
+        };
+        let none = [VISA.to_string(), WISE.to_string()];
+        let first = with_import(Imports::new(), MONTH, d(3, 20), &[named("/x/a.csv")], &none);
+        let again = [named("/y/a.csv"), named("/y/b.csv")];
+        let merged = with_import(first.clone(), MONTH, d(4, 2), &again, &none[..1]);
+        let accounts = BTreeMap::from([
+            (CHEQUING.into(), record(d(4, 2), &["a.csv", "b.csv"])),
+            (VISA.into(), record(d(4, 2), &[])),
+            (WISE.into(), record(d(3, 20), &[])),
+        ]);
+        assert_eq!(merged, Imports::from([(MONTH.into(), accounts)]));
+
+        // Another month keeps this one. A tick keeps the files.
+        let other = with_import(merged.clone(), "2026-04", d(5, 1), &[], &none);
+        assert_eq!((other.len(), &other[MONTH]), (2, &merged[MONTH]));
+        let ticked = with_import(merged, MONTH, d(5, 1), &[], &[CHEQUING.into()]);
+        assert_eq!(
+            ticked[MONTH][CHEQUING],
+            record(d(5, 1), &["a.csv", "b.csv"])
+        );
+    }
+
+    #[test]
+    fn an_old_month_is_recorded_by_dropping_its_files_again() {
+        let books = Books::new();
+        let dir = books.dir.path();
+        let bank = &chequing_file(dir, "bank", 500, &[(d(7, 5), 1_000), (d(8, 5), 2_000)]);
+        let visa = &visa_file(dir, "visa.csv", &[(d(7, 6), -300), (d(8, 6), -400)]);
+        let owed = balance_of(VISA, d(7, 1), -5_000);
+        let start = balance_of(CHEQUING, d(7, 1), 500);
+        books.import_with("2026-07", &[bank, visa], vec![start, owed]);
+        books.import_with("2026-08", &[bank, visa], vec![]);
+
+        // As if imported before months were recorded.
+        let mut project = project::load(Path::new(&books.project)).unwrap();
+        assert_eq!(project.settings.imports.len(), 2);
+        project.settings.imports.clear();
+        project::save(&project).unwrap();
+        let written = || {
+            [
+                "ledger.beancount",
+                "accounts.beancount",
+                "journals/2026/2026-07.beancount",
+                "journals/2026/2026-08.beancount",
+            ]
+            .map(|file| std::fs::read_to_string(dir.join(file)).unwrap())
+        };
+        let before = written();
+
+        for month in ["2026-07", "2026-08"] {
+            let prepared = books.prepare_month(month, &[bank, visa]);
+            assert_eq!(rows_of(&prepared), [0, 0]);
+            for account in [CHEQUING, VISA] {
+                let item = item(&prepared, account);
+                assert!(
+                    item.problems.is_empty() && item.opening.is_none(),
+                    "{item:?}"
+                );
+            }
+            commit_import(
+                books.project.clone(),
+                month.into(),
+                prepared.files,
+                vec![WISE.into()],
+                vec![],
+                None,
+            )
+            .unwrap();
+            let imports = project::load_imports(books.project.clone()).unwrap();
+            let files: Vec<_> = imports[month]
+                .iter()
+                .map(|(account, record)| (account.as_str(), record.files.join(" ")))
+                .collect();
+            let expected = [
+                (CHEQUING, "bank_7350_1.csv".into()),
+                (WISE, String::new()),
+                (VISA, "visa.csv".into()),
+            ];
+            assert_eq!(files, expected);
+        }
+        assert_eq!(written(), before);
     }
 
     #[test]

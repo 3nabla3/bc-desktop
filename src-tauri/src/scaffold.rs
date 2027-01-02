@@ -190,6 +190,7 @@ pub fn create_project(
         format: FORMAT,
         ledger: "ledger.beancount".into(),
         rules: vec![],
+        imports: Default::default(),
     };
     let main = root.join("ledger.beancount");
     create(&main, &ledger)?;
@@ -377,9 +378,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(6, 0), (5, 0)]
         );
-        let ledger = crate::import::commit_import(file.clone(), files, vec![], None)
-            .unwrap()
-            .ledger;
+        let ledger = crate::import::commit_import(
+            file.clone(),
+            "2026-03".into(),
+            files,
+            vec![],
+            vec![],
+            None,
+        )
+        .unwrap()
+        .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
         let postings = ledger.txns.iter().flat_map(|t| &t.postings);
         let total: rust_decimal::Decimal = postings

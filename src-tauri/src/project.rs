@@ -1,7 +1,9 @@
 //! The `<slug>.beanbook` project file.
 
 use crate::ledger;
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: u32 = 1;
@@ -17,14 +19,28 @@ pub struct Rule {
     pub account: String,
 }
 
+/// What was last imported for an account's month.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportRecord {
+    /// The day of the import, in local time.
+    pub day: NaiveDate,
+    /// Names without their folder. Empty when "No file this month" was ticked.
+    pub files: Vec<String>,
+}
+
+/// By month (`YYYY-MM`), then by account.
+pub type Imports = BTreeMap<String, BTreeMap<String, ImportRecord>>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
     pub format: u32,
     /// Main ledger file, relative to the project file.
     pub ledger: String,
-    // Older versions ignore it, so `FORMAT` didn't change.
+    // Older versions ignore the fields below, so `FORMAT` didn't change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub imports: Imports,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,6 +88,11 @@ pub fn save(project: &Project) -> Result<(), String> {
 #[tauri::command]
 pub fn load_rules(project: String) -> Result<Vec<Rule>, String> {
     Ok(load(Path::new(&project))?.settings.rules)
+}
+
+#[tauri::command]
+pub fn load_imports(project: String) -> Result<Imports, String> {
+    Ok(load(Path::new(&project))?.settings.imports)
 }
 
 /// Returns the rules left.
@@ -151,5 +172,29 @@ mod tests {
         assert_eq!(left, [rule("Metro", "a"), rule("Metro", "b")]);
         assert_eq!(load_rules(path).unwrap(), left);
         assert_eq!(load(&file).unwrap().settings.ledger, "main.beancount");
+    }
+
+    #[test]
+    fn imports_and_rules_survive_each_others_saves() {
+        let (_dir, file) = old_project();
+        let path = file.to_string_lossy().into_owned();
+        assert_eq!(load_imports(path.clone()).unwrap(), Imports::new());
+
+        let mut project = load(&file).unwrap();
+        project.settings.rules = vec![rule("Metro", "a"), rule("", "a")];
+        save(&project).unwrap();
+        let record = ImportRecord {
+            day: NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+            files: vec!["a.csv".into()],
+        };
+        let account = BTreeMap::from([("Assets:Bank".to_string(), record)]);
+        let imports = Imports::from([("2026-10".to_string(), account)]);
+        let mut project = load(&file).unwrap();
+        project.settings.imports = imports.clone();
+        save(&project).unwrap();
+        assert_eq!(load_rules(path.clone()).unwrap().len(), 2);
+
+        remove_rule(path.clone(), rule("", "a")).unwrap();
+        assert_eq!(load_imports(path).unwrap(), imports);
     }
 }

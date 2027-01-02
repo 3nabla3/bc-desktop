@@ -70,6 +70,7 @@ pub fn run() {
             scaffold::project_folder,
             scaffold::importer_fields,
             project::load_rules,
+            project::load_imports,
             project::remove_rule,
             lifecycle::open_project,
             lifecycle::startup_project,
