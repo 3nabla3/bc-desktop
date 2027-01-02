@@ -13,6 +13,7 @@ import AccountModal from "./AccountModal";
 import CategorizeView from "./CategorizeView";
 import ImportView from "./ImportView";
 import ReportsCard from "./ReportsCard";
+import RulesCard from "./RulesCard";
 import SetupFiles from "./SetupFiles";
 import type {
   Committed,
@@ -53,6 +54,8 @@ function OpenProject(props: ProjectViewProps) {
     month: string;
     paths: string[];
   } | null>(null);
+  // How many times a rule was removed here.
+  const [removedRules, setRemovedRules] = useState(0);
   const importCard = useRef<HTMLDivElement>(null);
 
   const projectClosed = useRef(false);
@@ -259,11 +262,18 @@ function OpenProject(props: ProjectViewProps) {
         </Table>
       </Card>
 
+      <RulesCard
+        project={props.project}
+        ledger={ledger}
+        onRemoved={() => setRemovedRules((count) => count + 1)}
+      />
+
       <div ref={importCard}>
         <ImportView
           key={importStart?.key}
           project={props.project}
           ledger={ledger}
+          removedRules={removedRules}
           start={importStart}
           onImport={setImporting}
           onCommitted={committed}
