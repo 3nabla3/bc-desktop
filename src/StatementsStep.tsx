@@ -88,7 +88,7 @@ export default function StatementsStep(props: {
         type="button"
         className={`d-block w-100 rounded bg-body-tertiary text-body px-3 ${hasAccounts ? "py-3" : "py-5"}`}
         style={{
-          border: `2px dashed var(${isOver ? "--bs-primary" : "--bs-border-color"})`,
+          border: `2px dashed var(${isOver ? "--bs-primary-text-emphasis" : "--bs-border-color"})`,
         }}
         onClick={pick}
       >

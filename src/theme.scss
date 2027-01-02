@@ -1,0 +1,10 @@
+$primary: #1f6b4a;
+@import "bootstrap/scss/bootstrap";
+
+// $primary is too dark to read as text on the dark background.
+[data-bs-theme="dark"] .btn-outline-primary {
+  --bs-btn-color: var(--bs-primary-text-emphasis);
+  --bs-btn-border-color: var(--bs-primary-text-emphasis);
+  --bs-btn-disabled-color: var(--bs-primary-text-emphasis);
+  --bs-btn-disabled-border-color: var(--bs-primary-text-emphasis);
+}
