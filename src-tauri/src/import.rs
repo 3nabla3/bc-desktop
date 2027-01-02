@@ -4,8 +4,9 @@
 use crate::importers::{Extracted, Kind};
 use crate::ledger::Ledger;
 use crate::model::{Amount, Balance, Open, Posting, Price, Txn};
+use crate::openings::{self, OpeningCheck};
 use crate::project::Rule;
-use crate::{importers, ledger, pdf, project};
+use crate::{accounts, importers, ledger, pdf, project};
 use chrono::{Datelike, Months, NaiveDate, TimeDelta};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,8 @@ pub struct ImportFile {
 pub struct Prepared {
     pub files: Vec<ImportFile>,
     pub unrecognized: Vec<String>,
+    /// Files of other months only.
+    pub skipped: Vec<StatementFile>,
     pub errors: Vec<String>,
     /// Transfers whose two sides were joined into one transaction.
     pub transfers: Vec<Transfer>,
@@ -67,6 +70,7 @@ pub struct ChecklistItem {
     pub files: usize,
     /// Why the month can't be imported yet.
     pub problems: Vec<String>,
+    pub opening: Option<OpeningCheck>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,7 +106,7 @@ fn key(p: &Posting, date: NaiveDate) -> Option<Key> {
 /// transfer whose other side was picked in the review table dedups that side's
 /// statement. In a joined transfer, every posting but the first has the date
 /// of the later side.
-fn posting_key(t: &Txn, p: &Posting) -> Option<Key> {
+pub(crate) fn posting_key(t: &Txn, p: &Posting) -> Option<Key> {
     let is_first = t.postings.first().is_some_and(|f| std::ptr::eq(f, p));
     let later_date = t
         .meta
@@ -113,7 +117,7 @@ fn posting_key(t: &Txn, p: &Posting) -> Option<Key> {
     key(p, date).or_else(|| key(&inferred(t, p)?, date))
 }
 
-fn is_opening_balance(t: &Txn) -> bool {
+pub(crate) fn is_opening_balance(t: &Txn) -> bool {
     t.postings.iter().any(|p| p.account == OPENING_BALANCES)
 }
 
@@ -247,21 +251,36 @@ fn read_statement(path: &Path) -> Result<String, String> {
     }
 }
 
+/// Beancount checks a balance at the start of its day: it closes the day before.
+fn closed_day(balance: &Balance) -> NaiveDate {
+    balance.date - TimeDelta::days(1)
+}
+
+pub(crate) fn first_of_month(date: NaiveDate) -> NaiveDate {
+    date - TimeDelta::days(date.day0().into())
+}
+
 /// The months (`YYYY-MM`) a file has rows in.
 fn months(ex: &Extracted) -> BTreeSet<String> {
     let dates = ex.txns.iter().map(|t| t.date).chain([ex.latest]);
+    // Of rows that move nothing.
+    let dates = dates.chain(ex.balances.iter().map(closed_day));
     dates.map(|d| d.format("%Y-%m").to_string()).collect()
 }
 
-/// Refuses a file with rows outside `month` (`YYYY-MM`): without them its
-/// closing balance would be wrong.
-fn check_month(ex: &Extracted, month: &str) -> Result<(), String> {
-    let others: Vec<String> = months(ex).into_iter().filter(|m| m != month).collect();
-    if others.is_empty() {
-        return Ok(());
+/// What `ex` has for the month that starts on `first`.
+fn month_of(ex: Extracted, first: NaiveDate) -> Extracted {
+    let is_in = |date| first_of_month(date) == first;
+    Extracted {
+        txns: ex.txns.into_iter().filter(|t| is_in(t.date)).collect(),
+        balances: ex
+            .balances
+            .into_iter()
+            .filter(|b| is_in(closed_day(b)))
+            .collect(),
+        prices: ex.prices.into_iter().filter(|p| is_in(p.date)).collect(),
+        ..ex
     }
-    let others = others.join(", ");
-    Err(format!("has rows from {others}: export {month} only"))
 }
 
 /// How many of `txns` have each dedup key.
@@ -569,9 +588,10 @@ pub fn prepare_import(
     month: String,
     paths: Vec<String>,
 ) -> Result<Prepared, String> {
-    let month_end = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
-        .ok()
-        .and_then(|first| first.checked_add_months(Months::new(1)))
+    let month_start = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
+        .map_err(|_| format!("bad month {month}"))?;
+    let month_end = month_start
+        .checked_add_months(Months::new(1))
         .ok_or(format!("bad month {month}"))?;
     let project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
@@ -586,6 +606,9 @@ pub fn prepare_import(
         .collect();
 
     let mut files: Vec<(String, Extracted)> = vec![];
+    // Those `files` don't have the whole of: (account, months).
+    let mut covered: Vec<(String, BTreeSet<String>)> = vec![];
+    let mut skipped = vec![];
     // (account, message)
     let mut problems: Vec<(String, String)> = vec![];
     for path in paths {
@@ -603,10 +626,18 @@ pub fn prepare_import(
             unrecognized.push(path);
             continue;
         };
-        let extracted = importers::extract(&name, &content, open, &ledger.opens)
-            .and_then(|ex| check_month(&ex, &month).map(|()| ex));
-        match extracted {
-            Ok(ex) => files.push((path, ex)),
+        match importers::extract(&name, &content, open, &ledger.opens) {
+            Ok(ex) => {
+                let months = months(&ex);
+                // A month without rows between two others has nothing new, but its file is there.
+                if months.first() <= Some(&month) && Some(&month) <= months.last() {
+                    files.push((path, month_of(ex, month_start)));
+                } else {
+                    let months = months.iter().cloned().collect();
+                    skipped.push(StatementFile { path, months });
+                }
+                covered.push((open.account.clone(), months));
+            }
             Err(e) => problems.push((open.account.clone(), format!("{name}: {e}"))),
         }
     }
@@ -620,6 +651,28 @@ pub fn prepare_import(
         // A missing field is a problem too: the deposits can't be checked without it.
         let found = stub_problems(open, &files, &ledger).unwrap_or_else(|e| vec![e]);
         problems.extend(found.into_iter().map(|p| (open.account.clone(), p)));
+    }
+
+    let left = unseen_rows(files.clone(), &ledger);
+    let checks = with_importer().map(|(open, _)| {
+        let earlier = covered
+            .iter()
+            .filter(|(account, _)| *account == open.account)
+            .flat_map(|(_, months)| months)
+            .filter(|other| **other < month)
+            .min();
+        let check = check_opening(open, month_start, earlier, &files, &left, &ledger);
+        (open.account.clone(), check)
+    });
+    let mut openings: HashMap<String, OpeningCheck> = HashMap::new();
+    for (account, check) in checks.collect::<Vec<_>>() {
+        match check {
+            Ok(Some(check)) => {
+                openings.insert(account, check);
+            }
+            Ok(None) => {}
+            Err(problem) => problems.push((account, problem)),
+        }
     }
 
     let checklist = with_importer()
@@ -636,16 +689,18 @@ pub fn prepare_import(
                     .filter(|(account, _)| *account == open.account)
                     .map(|(_, message)| message.clone())
                     .collect(),
+                opening: openings.remove(&open.account),
             };
             (open.date < month_end, item)
         })
         .filter(|(opened, item)| *opened || item.files > 0 || !item.problems.is_empty())
         .map(|(_, item)| item)
         .collect();
-    let (files, transfers) = new_rows(files, &ledger);
+    let (files, transfers) = joined(left, &ledger);
     Ok(Prepared {
         files,
         unrecognized,
+        skipped,
         errors,
         transfers,
         checklist,
@@ -653,12 +708,66 @@ pub fn prepare_import(
     })
 }
 
+/// What the import has to settle about the opening balance of `open`. `files` are the month's,
+/// and `left` has their new rows.
+fn check_opening(
+    open: &Open,
+    first: NaiveDate,
+    earlier_month: Option<&String>,
+    files: &[(String, Extracted)],
+    left: &[ImportFile],
+    ledger: &Ledger,
+) -> Result<Option<OpeningCheck>, String> {
+    let account = &open.account;
+    let own: Vec<&Extracted> = files
+        .iter()
+        .map(|(_, ex)| ex)
+        .filter(|ex| ex.account == *account)
+        .collect();
+    // Fund units need a purchase cost, so they have no opening balance.
+    let mut prices = own.iter().flat_map(|ex| &ex.prices);
+    if prices.any(|p| open.currencies.contains(&p.currency)) {
+        return Ok(None);
+    }
+    let rows: Vec<(NaiveDate, Decimal)> =
+        most_in_one_file(own.iter().map(|ex| deposit_counts(ex.txns.iter())))
+            .into_iter()
+            .map(|((_, date, number, _), count)| (date, number * Decimal::from(count)))
+            .collect();
+    let new: Vec<(NaiveDate, Decimal)> = left
+        .iter()
+        .flat_map(|f| &f.txns)
+        .flat_map(|t| t.postings.iter().map(|p| (t.date, p)))
+        .filter(|(_, p)| p.account == *account)
+        .filter_map(|(date, p)| Some((date, p.amount.as_ref()?.number)))
+        .collect();
+    let balances = own.iter().flat_map(|ex| &ex.balances);
+    let month = openings::Month {
+        first,
+        rows: &rows,
+        new: &new,
+        closing: balances
+            .filter(|b| b.account == *account)
+            .max_by_key(|b| b.date),
+        earlier_month: earlier_month.cloned(),
+    };
+    openings::check(open, month, ledger)
+}
+
 /// The files in the same order, with only their new rows, transfers joined,
 /// and the accounts to pick from for the rows still incomplete.
 fn new_rows(files: Vec<(String, Extracted)>, ledger: &Ledger) -> (Vec<ImportFile>, Vec<Transfer>) {
+    joined(unseen_rows(files, ledger), ledger)
+}
+
+/// The files in the same order, with only the rows the ledger doesn't have.
+fn unseen_rows(files: Vec<(String, Extracted)>, ledger: &Ledger) -> Vec<ImportFile> {
     let used = most_in_one_file(files.iter().map(|(_, ex)| deposit_counts(ex.txns.iter())));
     let files = without_duplicates(files, ledger);
-    let files = without_picked_transfers(files, &used, ledger);
+    without_picked_transfers(files, &used, ledger)
+}
+
+fn joined(files: Vec<ImportFile>, ledger: &Ledger) -> (Vec<ImportFile>, Vec<Transfer>) {
     let (files, transfers) = join_pairs(files);
     (with_accounts(files, ledger), transfers)
 }
@@ -1126,18 +1235,20 @@ fn with_accounts(files: Vec<ImportFile>, ledger: &Ledger) -> Vec<ImportFile> {
         .collect()
 }
 
-/// `rules` replace the project's saved ones, None keeps them.
+/// `openings` are the opening balances to set, zero to remove one. `rules` replace the project's
+/// saved ones, None keeps them.
 #[tauri::command]
 pub fn commit_import(
     project: String,
     files: Vec<ImportFile>,
+    openings: Vec<Balance>,
     rules: Option<Vec<Rule>>,
 ) -> Result<Committed, String> {
     let mut project = project::load(Path::new(&project))?;
     let main = project.ledger_path();
     let ledger = ledger::load(&main);
-    crate::accounts::writable(&ledger)?;
-    let mut notes = commit(&main, &ledger, &join_picked(files)).map_err(|e| e.to_string())?;
+    accounts::writable(&ledger)?;
+    let mut notes = commit(&main, &ledger, &join_picked(files), &openings)?;
     if let Some(rules) = rules
         && rules != project.settings.rules
     {
@@ -1153,7 +1264,75 @@ pub fn commit_import(
     })
 }
 
-fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result<Vec<String>> {
+/// The ledger's accounts that an import opens earlier, on the first of its month: beancount
+/// refuses entries before an account's `open`.
+fn opened_earlier(ledger: &Ledger, files: &[ImportFile], openings: &[Balance]) -> Vec<Open> {
+    let rows = files.iter().flat_map(|f| &f.txns).flat_map(|t| {
+        let skipped = (!t.is_balanced()).then_some(UNCATEGORIZED);
+        let accounts = t.postings.iter().map(|p| p.account.as_str()).chain(skipped);
+        accounts.map(|account| (account, t.date))
+    });
+    let balances = files.iter().flat_map(|f| &f.balances);
+    let balances = balances.map(|b| (b.account.as_str(), closed_day(b)));
+    let openings = openings.iter().filter(|b| !b.amount.number.is_zero());
+    let openings =
+        openings.flat_map(|b| [(b.account.as_str(), b.date), (OPENING_BALANCES, b.date)]);
+    let mut used: HashMap<&str, NaiveDate> = HashMap::new();
+    for (account, date) in rows.chain(balances).chain(openings) {
+        let first = used.entry(account).or_insert(date);
+        *first = date.min(*first);
+    }
+    ledger
+        .opens
+        .iter()
+        .filter_map(|open| {
+            let date = first_of_month(*used.get(open.account.as_str())?);
+            (open.date > date).then(|| Open {
+                date,
+                ..open.clone()
+            })
+        })
+        .collect()
+}
+
+fn commit(
+    main: &Path,
+    ledger: &Ledger,
+    files: &[ImportFile],
+    openings: &[Balance],
+) -> Result<Vec<String>, String> {
+    let mut notes = archive(main, ledger, files).map_err(|e| e.to_string())?;
+
+    // Before the journals: after a failure, a retry finds them and doesn't ask again.
+    let moved = opened_earlier(ledger, files, openings);
+    let undo = accounts::write(main, ledger, &moved, openings)?;
+    notes.extend(
+        moved
+            .iter()
+            .map(|o| format!("{} now opens on {}", o.account, o.date)),
+    );
+    notes.extend(openings.iter().map(|b| {
+        let Balance {
+            date,
+            account,
+            amount,
+        } = b;
+        match amount.number.is_zero() {
+            true => format!("{account} starts from zero on {date}"),
+            false => format!("{account} starts with {amount} on {date}"),
+        }
+    }));
+    match write_entries(main, ledger, files) {
+        Ok(written) => Ok([notes, written].concat()),
+        Err(e) => Err(match undo.restore() {
+            Ok(()) => e.to_string(),
+            Err(undoing) => format!("{e}; undoing the change failed: {undoing}"),
+        }),
+    }
+}
+
+/// Copies the files to the documents folder.
+fn archive(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result<Vec<String>> {
     let mut notes = vec![];
     // Archive first: a failure here leaves the journals untouched, and a
     // retry skips the copies already made.
@@ -1169,7 +1348,15 @@ fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result
         std::fs::copy(&f.path, &dest)?;
         notes.push(format!("archived: {}", dest.display()));
     }
+    Ok(notes)
+}
 
+fn write_entries(
+    main: &Path,
+    ledger: &Ledger,
+    files: &[ImportFile],
+) -> std::io::Result<Vec<String>> {
+    let mut notes = vec![];
     // Open the accounts the importers post to that the ledger lacks (e.g. a
     // newly bought security), dated by their first use.
     let mut missing: BTreeMap<&str, Open> = BTreeMap::new();
@@ -1203,11 +1390,10 @@ fn commit(main: &Path, ledger: &Ledger, files: &[ImportFile]) -> std::io::Result
             }
             entries.push((t.date, t.date, t.to_beancount()));
         }
-        // Beancount checks a balance at the start of its day: it closes the day before.
         entries.extend(
             f.balances
                 .iter()
-                .map(|b| (b.date, b.date - TimeDelta::days(1), b.to_beancount())),
+                .map(|b| (b.date, closed_day(b), b.to_beancount())),
         );
         entries.extend(f.prices.iter().map(|p| (p.date, p.date, p.to_beancount())));
         let prices = match f.prices.len() {
@@ -1238,7 +1424,7 @@ fn docs_dir(main: &Path, ledger: &Ledger) -> PathBuf {
 /// date, one append per month. A new month file gets its
 /// `include` appended to the main ledger unless it already has it (checked
 /// on the text, so a month file whose include failed gets it next time).
-pub(crate) fn write_journals(
+fn write_journals(
     main: &Path,
     mut entries: Vec<(NaiveDate, NaiveDate, String)>,
 ) -> std::io::Result<()> {
@@ -1385,7 +1571,7 @@ mod tests {
             ..Ledger::default()
         };
         let known = opened(&["Assets:Bank", "Income:Salary"]);
-        commit(&main, &known, std::slice::from_ref(&f)).unwrap();
+        commit(&main, &known, std::slice::from_ref(&f), &[]).unwrap();
         assert!(!dir.path().join("accounts.beancount").exists());
 
         let jan =
@@ -1418,6 +1604,7 @@ mod tests {
             &main,
             &known,
             &[file(&src, vec![txn(d(1, 6), 1, 0), to_new])],
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -1458,7 +1645,7 @@ mod tests {
         ] {
             let mut f = file(&src, vec![txn(last_day, -500, 2)]);
             f.balances[0].date = closing;
-            commit(&main, &Ledger::default(), &[f]).unwrap();
+            commit(&main, &Ledger::default(), &[f], &[]).unwrap();
             let journal = dir.path().join(format!("journals/2026/{month}.beancount"));
             assert_eq!(
                 std::fs::read_to_string(journal).unwrap(),
@@ -1718,7 +1905,7 @@ mod tests {
         };
         assert_eq!(sorted(&stubs_last), sorted(&prepared));
 
-        let ledger = commit_import(project.clone(), prepared.files, None)
+        let ledger = commit_import(project.clone(), prepared.files, vec![], None)
             .unwrap()
             .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
@@ -1743,7 +1930,7 @@ mod tests {
         };
         let commit = |name, rules| {
             let prepared = drop_files(&project, [name]);
-            let committed = commit_import(project.clone(), prepared.files, rules).unwrap();
+            let committed = commit_import(project.clone(), prepared.files, vec![], rules).unwrap();
             (committed.ledger.txns.len(), committed.notes)
         };
         let saved = || drop_files(&project, []).rules;
@@ -1800,7 +1987,7 @@ mod tests {
         assert!(item(&prepared, SALARY).problems.is_empty());
         let new = |p: &Prepared| p.files.iter().map(|f| f.txns.len()).collect::<Vec<_>>();
         assert_eq!(new(&prepared), [1, 1, 5]);
-        commit_import(project.clone(), prepared.files, None).unwrap();
+        commit_import(project.clone(), prepared.files, vec![], None).unwrap();
         assert_eq!(new(&twice()), [0, 0, 0]);
         // With one deposit, the second stub is a copy.
         let copied = prepare(format!("tests/fixtures/{}", MARCH[0].0));
@@ -1852,7 +2039,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_refuses_other_months_and_unreadable_files() {
+    fn prepare_keeps_the_month_and_reports_unreadable_files() {
         let (dir, project) = march_project();
         let bad = |name: &str, content: &[u8]| {
             let path = dir.path().join(name);
@@ -1877,20 +2064,25 @@ mod tests {
             ),
         ];
         let prepared = prepare_import(project.clone(), "2026-03".into(), paths).unwrap();
-        assert_eq!(rows(&prepared), [("scotia-visa.csv", 5, 0)]);
+        assert_eq!(
+            rows(&prepared),
+            [
+                ("statement_12345678_CAD_2026-03-15_2026-04-15.csv", 2, 0),
+                (
+                    "TFSA-monthly-statement-transactions-ZZ1234567CAD-2026-03-15-overlap.csv",
+                    2,
+                    0
+                ),
+                ("scotia-visa.csv", 5, 0)
+            ]
+        );
+        let balances = prepared.files.iter().flat_map(|f| &f.balances);
+        let dates: Vec<NaiveDate> = balances.map(|b| b.date).collect();
+        assert_eq!(dates, [d(3, 29), d(3, 21)]);
         assert_eq!(prepared.unrecognized.len(), 1);
         assert!(prepared.unrecognized[0].ends_with("unknown.csv"));
         assert_eq!(prepared.errors.len(), 1);
         assert!(prepared.errors[0].contains("truncated.pdf: unreadable PDF"));
-        for account in ["Assets:Wise:CAD", "Assets:WS:TFSA:Cash"] {
-            let item = item(&prepared, account);
-            assert_eq!((item.files, item.problems.len()), (0, 1));
-            assert!(
-                item.problems[0].ends_with("has rows from 2026-04: export 2026-03 only"),
-                "{}",
-                item.problems[0]
-            );
-        }
         // A bad file is a problem even next to a good one.
         let visa = item(&prepared, "Liabilities:Scotia:Visa");
         assert_eq!((visa.files, visa.problems.len()), (1, 1));
@@ -1986,7 +2178,7 @@ mod tests {
         }
 
         fn commit(&self, files: Vec<ImportFile>) -> Ledger {
-            let ledger = commit_import(self.project.clone(), files, None)
+            let ledger = commit_import(self.project.clone(), files, vec![], None)
                 .unwrap()
                 .ledger;
             assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
@@ -2321,5 +2513,393 @@ mod tests {
             ]
             .map(|b| b.map(String::from))
         );
+    }
+
+    #[test]
+    fn other_months_are_skipped() {
+        let (_dir, project) = march_project();
+        let april = |names: &[&str]| {
+            let paths = names
+                .iter()
+                .map(|n| format!("tests/fixtures/{n}"))
+                .collect();
+            prepare_import(project.clone(), "2026-04".into(), paths).unwrap()
+        };
+        let prepared = april(&[MARCH[0].0, STUBS[0]]);
+        assert!(prepared.files.is_empty());
+        let months: Vec<&[String]> = prepared.skipped.iter().map(|f| &f.months[..]).collect();
+        assert_eq!(months, [["2026-03"], ["2026-03"]]);
+        for account in [CHEQUING, SALARY] {
+            let item = item(&prepared, account);
+            assert_eq!((item.files, item.problems.len()), (0, 0));
+        }
+    }
+
+    /// A Scotia chequing file with these (date, cents) rows, oldest first, from `start` cents.
+    fn chequing_file(dir: &Path, name: &str, start: i64, rows: &[(NaiveDate, i64)]) -> String {
+        let mut balance = start;
+        let mut lines: Vec<String> = vec![];
+        for (date, cents) in rows {
+            balance += cents;
+            let [amount, total] = [*cents, balance].map(|n| Decimal::new(n, 2));
+            lines.insert(0, format!(",{date},row,,,{amount},{total}\n"));
+        }
+        let header = "Filter,Date,Description,Sub-description,Type of Transaction,Amount,Balance\n";
+        write(
+            dir,
+            &format!("{name}_7350_1.csv"),
+            &(header.to_string() + &lines.concat()),
+        )
+    }
+
+    fn visa_file(dir: &Path, name: &str, rows: &[(NaiveDate, i64)]) -> String {
+        let header = std::fs::read_to_string("tests/fixtures/scotia-visa.csv").unwrap();
+        let header = header.lines().next().unwrap().to_string() + "\n";
+        let rows = rows.iter().map(|(date, cents)| {
+            let amount = Decimal::new(-cents, 2);
+            format!(",{date},row,,posted,Debit,{amount},\"************4821\"\n")
+        });
+        write(dir, name, &(header + &rows.collect::<String>()))
+    }
+
+    fn write(dir: &Path, name: &str, text: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    impl Books {
+        fn prepare_month(&self, month: &str, paths: &[&String]) -> Prepared {
+            let paths = paths.iter().map(|p| p.to_string()).collect();
+            prepare_import(self.project.clone(), month.into(), paths).unwrap()
+        }
+
+        /// Imports the month with the opening balances that were offered.
+        fn import_month(&self, month: &str, paths: &[&String]) -> Ledger {
+            let prepared = self.prepare_month(month, paths);
+            let openings = prepared.checklist.iter().filter_map(|c| match &c.opening {
+                Some(OpeningCheck::Move { opening } | OpeningCheck::Start { opening, .. }) => {
+                    Some(opening.clone())
+                }
+                _ => None,
+            });
+            self.import_with(month, paths, openings.collect())
+        }
+
+        fn import_with(&self, month: &str, paths: &[&String], openings: Vec<Balance>) -> Ledger {
+            let prepared = self.prepare_month(month, paths);
+            for c in &prepared.checklist {
+                assert!(c.problems.is_empty(), "{month}: {c:?}");
+            }
+            let project = self.project.clone();
+            let ledger = commit_import(project, prepared.files, openings, None)
+                .unwrap()
+                .ledger;
+            assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
+            ledger
+        }
+
+        fn append(&self, file: &str, text: &str) {
+            ledger::append(&self.dir.path().join(file), text).unwrap();
+        }
+    }
+
+    /// (date, cents) of an opening balance.
+    fn opening_of(ledger: &Ledger, account: &str) -> Option<(NaiveDate, Decimal)> {
+        let opening = ledger.opening(account)?;
+        assert_eq!(opening.problem, None);
+        Some((opening.date, opening.amount.as_ref()?.number))
+    }
+
+    fn balance_of(account: &str, date: NaiveDate, cents: i64) -> Balance {
+        Balance {
+            date,
+            account: account.into(),
+            amount: cad(cents),
+        }
+    }
+
+    /// As beancount checks them.
+    fn assert_balanced(ledger: &Ledger) {
+        for b in &ledger.balances {
+            let before = ledger.txns.iter().filter(|t| t.date < b.date);
+            let total: Decimal = before
+                .flat_map(|t| t.postings.iter().map(move |p| (t, p)))
+                .filter(|(_, p)| p.account == b.account)
+                .map(|(t, p)| p.amount.clone().or_else(|| inferred(t, p)?.amount).unwrap())
+                .map(|a| a.number)
+                .sum();
+            assert_eq!(total, b.amount.number, "{b:?}");
+        }
+    }
+
+    /// Skipped when bean-check isn't installed (CI).
+    fn bean_check(main: &Path) {
+        if let Ok(check) = std::process::Command::new("bean-check").arg(main).output() {
+            let errors = String::from_utf8_lossy(&check.stderr);
+            assert!(check.status.success(), "{errors}");
+        }
+    }
+
+    /// July to December, from 0, without rows in September.
+    const HALF_YEAR: [(u32, i64); 7] = [
+        (7, 100_000),
+        (8, -20_000),
+        (10, 50_000),
+        (11, -30_000),
+        (11, 5_000),
+        (12, -10_000),
+        (12, 4_000),
+    ];
+
+    #[test]
+    fn a_six_month_file_from_december_back_to_july() {
+        let books = Books::new();
+        // As a new project: everything opens in December.
+        let accounts = ACCOUNTS.replace("2026-01-01", "2026-12-01")
+            + "2026-12-01 open Expenses:Uncategorized\n2026-12-01 open Expenses:Unused\n";
+        write(books.dir.path(), "accounts.beancount", &accounts);
+        let rows = HALF_YEAR.map(|(month, cents)| (d(month, 5), cents));
+        let file = &chequing_file(books.dir.path(), "half", 0, &rows);
+
+        let prepared = books.prepare_month("2026-12", &[file]);
+        assert_eq!(rows_of(&prepared), [2]);
+        assert_eq!(
+            item(&prepared, CHEQUING).opening,
+            Some(OpeningCheck::Start {
+                opening: balance_of(CHEQUING, d(12, 1), 105_000),
+                current: cad(0),
+                earlier_month: Some("2026-07".into()),
+            })
+        );
+        let ledger = books.import_month("2026-12", &[file]);
+        assert_balanced(&ledger);
+        assert!(ledger.opens.iter().any(|o| o.account == OPENING_BALANCES));
+        // October needs November first.
+        let october = books.prepare_month("2026-10", &[file]);
+        assert_eq!(
+            item(&october, CHEQUING).problems,
+            ["import November 2026 first"]
+        );
+
+        for (month, number, opening) in [
+            ("2026-11", 11, Some(130_000)),
+            ("2026-10", 10, Some(80_000)),
+        ] {
+            let ledger = books.import_month(month, &[file]);
+            let opening = opening.map(|cents| (d(number, 1), Decimal::new(cents, 2)));
+            assert_eq!(opening_of(&ledger, CHEQUING), opening);
+            assert_balanced(&ledger);
+            let open = |account: &str| {
+                let mut opens = ledger.opens.iter();
+                opens.find(|o| o.account == account).unwrap().date
+            };
+            for account in [CHEQUING, OPENING_BALANCES, UNCATEGORIZED] {
+                assert_eq!(open(account), d(number, 1), "{account}");
+            }
+            for account in [VISA, "Expenses:Unused"] {
+                assert_eq!(open(account), d(12, 1), "{account}");
+            }
+        }
+        bean_check(&books.dir.path().join("ledger.beancount"));
+
+        // Nothing in September, so its file is there and August is next.
+        let september = books.prepare_month("2026-09", &[file]);
+        let chequing = item(&september, CHEQUING);
+        assert_eq!((chequing.files, chequing.problems.len()), (1, 0));
+        assert_eq!(chequing.opening, None);
+        assert_eq!(rows_of(&september), [0]);
+        books.import_month("2026-08", &[file]);
+        let ledger = books.import_month("2026-07", &[file]);
+        assert_eq!(opening_of(&ledger, CHEQUING), None);
+        assert_balanced(&ledger);
+        bean_check(&books.dir.path().join("ledger.beancount"));
+
+        // All of it again: nothing new and nothing to say.
+        for month in 7..=12 {
+            let again = books.prepare_month(&format!("2026-{month:02}"), &[file]);
+            assert_eq!(rows_of(&again), [0]);
+            assert_eq!(item(&again, CHEQUING).opening, None);
+        }
+    }
+
+    fn rows_of(prepared: &Prepared) -> Vec<usize> {
+        prepared.files.iter().map(|f| f.txns.len()).collect()
+    }
+
+    #[test]
+    fn a_first_import_from_zero_says_nothing() {
+        let books = Books::new();
+        let file = &chequing_file(books.dir.path(), "a", 0, &[(d(7, 5), 1_000)]);
+        let prepared = books.prepare_month("2026-07", &[file]);
+        assert_eq!(item(&prepared, CHEQUING).opening, None);
+    }
+
+    #[test]
+    fn overlapping_files_need_one_opening_balance() {
+        let books = Books::new();
+        let dir = books.dir.path();
+        let rows = [(d(7, 5), 1_000), (d(7, 15), 2_000), (d(7, 25), 4_000)];
+        let first = &chequing_file(dir, "a", 500, &rows[..2]);
+        let second = &chequing_file(dir, "b", 1_500, &rows[1..]);
+        let prepared = books.prepare_month("2026-07", &[first, second]);
+        assert_eq!(
+            item(&prepared, CHEQUING).opening,
+            Some(OpeningCheck::Start {
+                opening: balance_of(CHEQUING, d(7, 1), 500),
+                current: cad(0),
+                earlier_month: None,
+            })
+        );
+        assert_balanced(&books.import_month("2026-07", &[first, second]));
+    }
+
+    #[test]
+    fn a_missing_month_in_between_is_a_warning() {
+        let books = Books::new();
+        let rows = [(d(7, 5), 1_000), (d(8, 5), 2_000), (d(9, 5), 4_000)];
+        let file = &chequing_file(books.dir.path(), "a", 0, &rows);
+        books.import_month("2026-07", &[file]);
+        let september = books.prepare_month("2026-09", &[file]);
+        let chequing = item(&september, CHEQUING);
+        assert!(chequing.problems.is_empty());
+        assert_eq!(
+            chequing.opening,
+            Some(OpeningCheck::Differs {
+                difference: cad(2_000),
+                last: Some(d(7, 5)),
+            })
+        );
+    }
+
+    #[test]
+    fn the_month_before_must_end_as_the_ledger_starts() {
+        let books = Books::new();
+        let rows = [(d(7, 5), 1_000), (d(8, 5), 2_000)];
+        let file = &chequing_file(books.dir.path(), "a", 500, &rows);
+        let wrong = vec![balance_of(CHEQUING, d(8, 1), 1_400)];
+        books.import_with("2026-08", &[file], wrong);
+        let july = books.prepare_month("2026-07", &[file]);
+        assert_eq!(
+            item(&july, CHEQUING).problems,
+            [
+                "the closing balance of July 2026 is 15 CAD, but the next month starts with 14 CAD: correct the opening balance in Edit account"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_opening_balance_of_the_setup_moves_to_its_month() {
+        // The setup dates it by the oldest file of any account, here in June.
+        let books = Books::new();
+        let rows = [(d(6, 5), 1_000), (d(7, 5), 2_000)];
+        let file = &chequing_file(books.dir.path(), "a", 500, &rows);
+        let setup = vec![balance_of(CHEQUING, d(6, 1), 1_500)];
+        assert_balanced(&books.import_with("2026-07", &[file], setup));
+        let ledger = books.import_month("2026-06", &[file]);
+        assert_eq!(
+            opening_of(&ledger, CHEQUING),
+            Some((d(6, 1), Decimal::new(500, 2)))
+        );
+        assert_balanced(&ledger);
+    }
+
+    #[test]
+    fn a_later_opening_balance_without_transactions_is_replaced() {
+        let opening = "2026-09-01 * \"Starting balance\"\n  Assets:Scotia:Chequing  77 CAD\n  Equity:Opening-Balances\n";
+        for start in [0, 500] {
+            let books = Books::new();
+            books.append(
+                "accounts.beancount",
+                "2026-01-01 open Equity:Opening-Balances\n",
+            );
+            books.append("ledger.beancount", opening);
+            let file = &chequing_file(books.dir.path(), "a", start, &[(d(7, 5), 1_000)]);
+            let ledger = books.import_month("2026-07", &[file]);
+            let expected = (start > 0).then(|| (d(7, 1), Decimal::new(start, 2)));
+            assert_eq!(opening_of(&ledger, CHEQUING), expected);
+            assert_balanced(&ledger);
+        }
+    }
+
+    #[test]
+    fn an_opening_balance_written_by_hand_blocks() {
+        let books = Books::new();
+        let both = "2026-08-01 * \"All\"\n  Assets:Scotia:Chequing  15 CAD\n  Liabilities:Scotia:Visa  -5 CAD\n  Equity:Opening-Balances\n";
+        books.append("ledger.beancount", both);
+        let rows = [(d(7, 5), 1_000), (d(8, 5), 2_000)];
+        let file = &chequing_file(books.dir.path(), "a", 500, &rows);
+        // It is right for August.
+        let august = books.prepare_month("2026-08", &[file]);
+        let chequing = item(&august, CHEQUING);
+        assert_eq!((chequing.problems.len(), &chequing.opening), (0, &None));
+        books.import_month("2026-08", &[file]);
+        let july = books.prepare_month("2026-07", &[file]);
+        assert_eq!(
+            item(&july, CHEQUING).problems,
+            [
+                "The opening balance of August 1, 2026 was written by hand. Change it in ledger.beancount."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_without_balances_asks_then_follows_the_month_after() {
+        let books = Books::new();
+        let rows = [
+            (d(6, 5), -100),
+            (d(7, 5), -1_000),
+            (d(8, 5), -2_000),
+            (d(8, 9), 500),
+        ];
+        let file = &visa_file(books.dir.path(), "visa.csv", &rows);
+        let august = books.prepare_month("2026-08", &[file]);
+        assert_eq!(
+            item(&august, VISA).opening,
+            Some(OpeningCheck::Ask {
+                date: d(8, 1),
+                currency: "CAD".into(),
+            })
+        );
+        let owed = vec![balance_of(VISA, d(8, 1), -5_000)];
+        books.import_with("2026-08", &[file], owed);
+        let again = books.prepare_month("2026-08", &[file]);
+        assert_eq!(item(&again, VISA).opening, None);
+        let june = books.prepare_month("2026-06", &[file]);
+        assert_eq!(item(&june, VISA).problems, ["import July 2026 first"]);
+        let ledger = books.import_month("2026-07", &[file]);
+        assert_eq!(
+            opening_of(&ledger, VISA),
+            Some((d(7, 1), Decimal::new(-4_000, 2)))
+        );
+    }
+
+    #[test]
+    fn a_failed_import_keeps_the_opening_balances() {
+        let books = Books::new();
+        let rows = [(d(7, 5), 1_000), (d(8, 5), 2_000)];
+        let file = &chequing_file(books.dir.path(), "a", 500, &rows);
+        books.import_month("2026-08", &[file]);
+        let accounts = || std::fs::read_to_string(books.dir.path().join("accounts.beancount"));
+        let before = accounts().unwrap();
+        // A folder where the journal goes.
+        let journal = books.dir.path().join("journals/2026/2026-07.beancount");
+        std::fs::create_dir(&journal).unwrap();
+        let july = books.prepare_month("2026-07", &[file]);
+        let openings = vec![balance_of(CHEQUING, d(7, 1), 500)];
+        assert!(commit_import(books.project.clone(), july.files, openings, None).is_err());
+        assert_eq!(accounts().unwrap(), before);
+        std::fs::remove_dir(&journal).unwrap();
+        assert_balanced(&books.import_month("2026-07", &[file]));
+    }
+
+    #[test]
+    fn the_starting_balance_is_before_the_first_month() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = [(d(7, 5), 1_000), (d(8, 5), 2_000)];
+        let file = chequing_file(dir.path(), "a", 500, &rows);
+        let found = inspect_statements(vec![file]);
+        assert_eq!(found.statements[0].starting_balance, Some(cad(500)));
+        assert_eq!(found.statements[0].files[0].months, ["2026-07", "2026-08"]);
     }
 }

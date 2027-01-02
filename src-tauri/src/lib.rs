@@ -10,6 +10,7 @@ mod importers;
 mod ledger;
 mod lifecycle;
 mod model;
+mod openings;
 mod pdf;
 mod project;
 mod scaffold;

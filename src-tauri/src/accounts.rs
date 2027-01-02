@@ -1,9 +1,13 @@
 //! Project view commands: the parsed ledger, "Add account" and "Edit account".
 
-use crate::ledger::{self, Ledger};
-use crate::model::{Open, quote};
+use crate::import::OPENING_BALANCES;
+use crate::ledger::{self, Ledger, Opening, Place};
+use crate::model::{Balance, Open, quote};
 use crate::project;
-use std::path::Path;
+use crate::scaffold::{check_balances, opening_transaction};
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 const ROOTS: &[&str] = &["Assets", "Liabilities", "Equity", "Income", "Expenses"];
 
@@ -57,9 +61,13 @@ pub fn load_ledger(project: String) -> Result<Ledger, String> {
     Ok(ledger::load(&p.ledger_path()))
 }
 
-/// Append an `open` to `accounts.beancount`, then return the re-parsed ledger.
+/// Add `open` to `accounts.beancount` with its opening balance, then return the re-parsed ledger.
 #[tauri::command]
-pub fn add_account(project: String, open: Open) -> Result<Ledger, String> {
+pub fn add_account(
+    project: String,
+    open: Open,
+    opening: Option<Balance>,
+) -> Result<Ledger, String> {
     let p = project::load(Path::new(&project))?;
     validate_open(&open)?;
     let l = ledger::load(&p.ledger_path());
@@ -67,22 +75,46 @@ pub fn add_account(project: String, open: Open) -> Result<Ledger, String> {
     if l.opens.iter().any(|o| o.account == open.account) {
         return Err(format!("{} is already open", open.account));
     }
-    // Next to the main ledger, which includes it (that's where scaffold puts it).
-    let file = p.ledger_path().with_file_name("accounts.beancount");
-    ledger::append(&file, &open.to_beancount()).map_err(|e| format!("{}: {e}", file.display()))?;
+    check_opening(&open, opening.as_ref())?;
+    write(&p.ledger_path(), &l, &[open], opening.as_slice())?;
     Ok(ledger::load(&p.ledger_path()))
 }
 
 /// Replace the `open` `before` with `after` in `accounts.beancount`, touching
-/// only its block, then return the re-parsed ledger.
+/// only its block, and set the opening balance: None keeps it, zero removes it.
+/// Then return the re-parsed ledger.
 #[tauri::command]
-pub fn update_account(project: String, before: Open, after: Open) -> Result<Ledger, String> {
+pub fn update_account(
+    project: String,
+    before: Open,
+    after: Open,
+    opening: Option<Balance>,
+) -> Result<Ledger, String> {
     let p = project::load(Path::new(&project))?;
-    update(&p.ledger_path(), &before, &after)?;
+    update(&p.ledger_path(), &before, &after, opening.as_ref())?;
     Ok(ledger::load(&p.ledger_path()))
 }
 
-fn update(main: &Path, before: &Open, after: &Open) -> Result<(), String> {
+fn check_opening(open: &Open, opening: Option<&Balance>) -> Result<(), String> {
+    let Some(opening) = opening else {
+        return Ok(());
+    };
+    check_balances(std::slice::from_ref(opening), std::slice::from_ref(open))?;
+    if opening.date < open.date && !opening.amount.number.is_zero() {
+        return Err(format!(
+            "{} has an opening balance on {}, before {}",
+            open.account, opening.date, open.date
+        ));
+    }
+    Ok(())
+}
+
+fn update(
+    main: &Path,
+    before: &Open,
+    after: &Open,
+    opening: Option<&Balance>,
+) -> Result<(), String> {
     let l = ledger::load(main);
     writable(&l)?;
     validate_open(after)?;
@@ -90,12 +122,11 @@ fn update(main: &Path, before: &Open, after: &Open) -> Result<(), String> {
     if after.account != *a {
         return Err("an account can't be renamed".into());
     }
-    let stale = || format!("{a} changed on disk; reload the project");
     let mut found = l.opens.iter().filter(|o| o.account == *a);
     match (found.next(), found.next()) {
         (_, Some(_)) => return Err(format!("{a} is opened more than once")),
         (Some(o), None) if o == before => {}
-        _ => return Err(stale()),
+        _ => return Err(format!("{a} changed on disk; reload the project")),
     }
     // Currencies are checked only when narrowed: keeping them can't add a violation.
     let narrowed = !after.currencies.is_empty()
@@ -104,39 +135,258 @@ fn update(main: &Path, before: &Open, after: &Open) -> Result<(), String> {
                 .currencies
                 .iter()
                 .any(|c| !after.currencies.contains(c)));
-    check_usage(&l, after, narrowed)?;
+    check_opening(after, opening)?;
+    let replaced = opening.and_then(|_| Some(&l.opening(a)?.place));
+    check_usage(&l, after, narrowed, replaced)?;
+    write(
+        main,
+        &l,
+        std::slice::from_ref(after),
+        opening.cloned().as_slice(),
+    )?;
+    Ok(())
+}
 
-    let file = main.with_file_name("accounts.beancount");
-    let err = |e: std::io::Error| format!("{}: {e}", file.display());
-    let mut text = std::fs::read_to_string(&file).map_err(err)?;
-    let range = ledger::blocks(&text)
+/// Files as they were before a change. None: there was no file.
+pub struct Undo(Vec<(PathBuf, Option<String>)>);
+
+impl Undo {
+    pub fn restore(&self) -> Result<(), String> {
+        let restored = self.0.iter().map(|(file, text)| {
+            match text {
+                Some(text) => ledger::write_atomic(file, text),
+                None if file.exists() => std::fs::remove_file(file),
+                None => Ok(()),
+            }
+            .map_err(|e| format!("{}: {e}", file.display()))
+        });
+        // Every file, even after an error.
+        let errors: Vec<String> = restored.filter_map(Result::err).collect();
+        match errors[..] {
+            [] => Ok(()),
+            _ => Err(errors.join("; ")),
+        }
+    }
+}
+
+/// The one way to change accounts and their opening balances: all of it is written, or nothing.
+/// Each of `opens` replaces the `open` of its account, or is added. Each of `openings` replaces
+/// the account's opening balance, wherever it is, and a zero one only removes it.
+pub fn write(
+    main: &Path,
+    l: &Ledger,
+    opens: &[Open],
+    openings: &[Balance],
+) -> Result<Undo, String> {
+    let is_zero = |b: &Balance| b.amount.number.is_zero();
+    let openings: Vec<&Balance> = openings
+        .iter()
+        .filter(|new| match l.opening(&new.account) {
+            Some(old) => old.amount.as_ref() != Some(&new.amount) || old.date != new.date,
+            None => !is_zero(new),
+        })
+        .collect();
+    let old: Vec<&Opening> = openings
+        .iter()
+        .filter_map(|b| l.opening(&b.account))
+        .collect();
+    if let Some(problem) = old.iter().find_map(|o| o.problem.clone()) {
+        return Err(problem);
+    }
+    let added: Vec<&Balance> = openings.iter().copied().filter(|b| !is_zero(b)).collect();
+
+    let opened = |account: &str| l.opens.iter().find(|o| o.account == account);
+    // The other side of the opening balances must be open too.
+    let equity = added.iter().map(|b| b.date).min().and_then(|date| {
+        let known = opens.iter().find(|o| o.account == OPENING_BALANCES);
+        match known.or(opened(OPENING_BALANCES)) {
+            Some(open) => (open.date > date).then(|| Open {
+                date,
+                ..open.clone()
+            }),
+            None => Some(Open {
+                date,
+                account: OPENING_BALANCES.into(),
+                currencies: vec![],
+                meta: Default::default(),
+            }),
+        }
+    });
+    let opens: Vec<&Open> = opens
+        .iter()
+        .filter(|o| equity.as_ref().is_none_or(|e| e.account != o.account))
+        .chain(&equity)
+        .filter(|o| opened(&o.account) != Some(*o))
+        .collect();
+    if opens.is_empty() && openings.is_empty() {
+        return Ok(Undo(vec![]));
+    }
+
+    let dir = main.parent().unwrap_or(Path::new("."));
+    let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    let accounts = dir.join("accounts.beancount");
+    let read = |file: &Path| match std::fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    };
+    let without_old = |file: &Path, text: &str| {
+        let mut lines: Vec<usize> = old
+            .iter()
+            .filter(|o| o.place.0 == file)
+            .map(|o| o.place.1)
+            .collect();
+        // From the end, so the lines before keep their number.
+        lines.sort_by(|a, b| b.cmp(a));
+        lines
+            .into_iter()
+            .fold(text.to_string(), |text, line| without_entry(&text, line))
+    };
+
+    // `accounts.beancount` last: stopped in between, an opening balance is missing, which the
+    // import notices, and not there twice.
+    let journals: BTreeSet<&PathBuf> = old
+        .iter()
+        .map(|o| &o.place.0)
+        .filter(|file| **file != accounts)
+        .collect();
+    let mut changes: Vec<(PathBuf, Option<String>, String)> = vec![];
+    for file in journals {
+        let before = read(file)?;
+        let after = without_old(file, before.as_deref().unwrap_or(""));
+        changes.push((file.clone(), before, after));
+    }
+    let before = read(&accounts)?;
+    let mut text = without_old(&accounts, before.as_deref().unwrap_or(""));
+    for open in &opens {
+        text = match opened(&open.account) {
+            Some(old) => {
+                let range = open_block(&text, &open.account)?;
+                let merged = merge(&text[range.clone()], old, open);
+                replaced(&text, range, &merged)
+            }
+            None => appended(&text, &open.to_beancount()),
+        };
+    }
+    for opening in added {
+        let range = open_block(&text, &opening.account)?;
+        let entry = opening_transaction(opening.date, opening.clone()).to_beancount();
+        text = with_entry_at(&text, range.end, &entry);
+    }
+    changes.push((accounts, before, text));
+
+    let undo = Undo(
+        changes
+            .iter()
+            .map(|(file, before, _)| (file.clone(), before.clone()))
+            .collect(),
+    );
+    let undone = |why: String| match undo.restore() {
+        Ok(()) => Err(format!("{why}; nothing was changed")),
+        Err(e) => Err(format!("{why}; undoing the change failed: {e}")),
+    };
+    for (file, _, text) in &changes {
+        if let Err(e) = ledger::write_atomic(file, text) {
+            return undone(format!("{}: {e}", file.display()));
+        }
+    }
+    // Safety net: the parser must read back exactly this change.
+    let now = ledger::load(main);
+    let are_open = opens
+        .iter()
+        .all(|open| now.opens.iter().find(|o| o.account == open.account) == Some(open));
+    let are_set = openings.iter().all(|new| match now.opening(&new.account) {
+        Some(o) => {
+            o.problem.is_none() && o.date == new.date && o.amount.as_ref() == Some(&new.amount)
+        }
+        None => is_zero(new),
+    });
+    let kept = now.txns.len() + old.len()
+        == l.txns.len() + openings.iter().filter(|b| !is_zero(b)).count();
+    if !(are_open && are_set && kept) {
+        return undone("the edit didn't read back as saved".into());
+    }
+    Ok(undo)
+}
+
+/// The lines of the `open` of `account`.
+fn open_block(text: &str, account: &str) -> Result<Range<usize>, String> {
+    ledger::blocks(text)
         .into_iter()
         .find(|r| {
             let w: Vec<&str> = ledger::strip_comment(&text[r.clone()])
                 .split_whitespace()
                 .take(3)
                 .collect();
-            w.get(1..) == Some(&["open", a.as_str()][..])
+            w.get(1..) == Some(&["open", account][..])
         })
-        .ok_or_else(stale)?;
-    let original = text.clone();
-    let merged = merge(&text[range.clone()], before, after);
-    text.replace_range(range, &merged);
-    ledger::write_atomic(&file, &text).map_err(err)?;
-    // Safety net: the parser must read back exactly `after`, else undo.
-    if ledger::load(main).opens.iter().find(|o| o.account == *a) != Some(after) {
-        ledger::write_atomic(&file, &original).map_err(err)?;
-        return Err(format!(
-            "{a}: the edit didn't read back as saved; nothing was changed"
-        ));
-    }
-    Ok(())
+        .ok_or(format!("{account} changed on disk; reload the project"))
 }
 
-/// The new date and currencies must still cover the account's postings and balances.
-fn check_usage(l: &Ledger, open: &Open, currencies: bool) -> Result<(), String> {
+fn replaced(text: &str, range: Range<usize>, by: &str) -> String {
+    [&text[..range.start], by, &text[range.end..]].concat()
+}
+
+/// `text` with `entry` at its end, after a blank line, as `ledger::append` does.
+fn appended(text: &str, entry: &str) -> String {
+    let separator = match text {
+        "" => "",
+        _ if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    };
+    [text, separator, entry].concat()
+}
+
+/// `text` with `entry` at the byte `at`, between blank lines.
+fn with_entry_at(text: &str, at: usize, entry: &str) -> String {
+    let (head, tail) = text.split_at(at);
+    let is_apart = tail.lines().next().is_none_or(|l| l.trim().is_empty());
+    let entry = [
+        if head.ends_with('\n') { "\n" } else { "\n\n" },
+        entry,
+        if is_apart { "" } else { "\n" },
+    ]
+    .concat();
+    let entry = match text.contains("\r\n") {
+        true => entry.replace('\n', "\r\n"),
+        false => entry,
+    };
+    [head, &entry, tail].concat()
+}
+
+/// `text` without the entry that starts at `line`, nor the blank line that kept it apart.
+fn without_entry(text: &str, line: usize) -> String {
+    let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+    let blocks = ledger::blocks(text);
+    let Some(index) = blocks.iter().position(|r| r.start == start) else {
+        return text.to_string();
+    };
+    let is_blank = |r: &Range<usize>| text[r.clone()].trim().is_empty();
+    let entry = &blocks[index];
+    let before = index.checked_sub(1).map(|i| &blocks[i]);
+    let after = blocks.get(index + 1);
+    let range = match (before, after) {
+        (Some(before), None) if is_blank(before) => before.start..entry.end,
+        (_, Some(after)) if before.is_none_or(is_blank) && is_blank(after) => {
+            entry.start..after.end
+        }
+        _ => entry.clone(),
+    };
+    replaced(text, range, "")
+}
+
+/// The new date and currencies must still cover the account's postings and balances, except the
+/// transaction at `replaced`.
+fn check_usage(
+    l: &Ledger,
+    open: &Open,
+    currencies: bool,
+    replaced: Option<&Place>,
+) -> Result<(), String> {
     let a = &open.account;
-    let postings = l.txns.iter().flat_map(|t| {
+    let txns = l.txns.iter().zip(&l.txn_places);
+    let kept = txns.filter(|(_, place)| replaced != Some(*place));
+    let postings = kept.flat_map(|(t, _)| {
         t.postings.iter().filter(|p| p.account == *a).map(move |p| {
             let c = match &p.amount {
                 Some(x) => Some(x.currency.clone()),
@@ -322,7 +572,13 @@ mod tests {
         let before = open("2026-01-01", &["CAD", "USD"], &[]);
         // The indented line after the blank one isn't the open's metadata.
         assert_eq!(ledger::load(&main).opens, std::slice::from_ref(&before));
-        update(&main, &before, &open("2025-01-01", &["CAD", "USD"], &[])).unwrap();
+        update(
+            &main,
+            &before,
+            &open("2025-01-01", &["CAD", "USD"], &[]),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "2025-01-01 open Assets:Bank  CAD,USD \"FIFO\" ; c\n\n  description: \"x\"\n"
@@ -342,12 +598,13 @@ mod tests {
         // The elided leg's currency can't be inferred (cost on the other leg).
         let before = open("2026-01-01", &["CAD"], &[]);
         let described = open("2026-01-01", &["CAD"], &[("description", "d")]);
-        update(&main, &before, &described).unwrap();
+        update(&main, &before, &described, None).unwrap();
         assert!(
             update(
                 &main,
                 &described,
-                &open("2026-01-01", &["USD"], &[("description", "d")])
+                &open("2026-01-01", &["USD"], &[("description", "d")]),
+                None
             )
             .unwrap_err()
             .contains("can't be inferred")
@@ -386,7 +643,7 @@ mod tests {
             &[("importer", "scotia-chequing")],
         );
         let after = open("2026-01-02", &[], &[("importer", "scotia-chequing")]);
-        update(&main, &before, &after).unwrap();
+        update(&main, &before, &after, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("accounts.beancount")).unwrap(),
             "; accounts\n2026-01-02 open Assets:Bank\n  importer: \"scotia-chequing\"\n\n2026-01-01 open Expenses:Food\n"
@@ -405,7 +662,7 @@ mod tests {
             &[("importer", "scotia-chequing")],
         );
         let meta = &[("importer", "scotia-chequing")];
-        let err = |after: Open| update(&main, &before, &after).unwrap_err();
+        let err = |after: Open| update(&main, &before, &after, None).unwrap_err();
 
         assert_eq!(
             err(open("2026-01-04", &["CAD", "USD"], meta)),
@@ -425,7 +682,7 @@ mod tests {
         assert_eq!(err(renamed), "an account can't be renamed");
         let stale = open("2026-01-01", &["CAD"], meta);
         assert_eq!(
-            update(&main, &stale, &before).unwrap_err(),
+            update(&main, &stale, &before, None).unwrap_err(),
             "Assets:Bank changed on disk; reload the project"
         );
         assert_eq!(
@@ -493,7 +750,7 @@ mod tests {
         after.currencies = vec!["CAD".into(), "USD".into()];
         after.meta.insert("description".into(), "Card \"x\"".into());
         after.meta.remove("card-last4");
-        update(&main, &opened, &after).unwrap();
+        update(&main, &opened, &after, None).unwrap();
         let check = std::process::Command::new("bean-check")
             .arg(&main)
             .output()
@@ -510,5 +767,126 @@ mod tests {
                 .find(|o| o.account == visa.account),
             Some(after)
         );
+    }
+
+    fn cents(date: &str, cents: i64) -> Balance {
+        Balance {
+            date: date.parse().unwrap(),
+            account: "Assets:Bank".into(),
+            amount: crate::model::Amount::new(rust_decimal::Decimal::new(cents, 2), "CAD"),
+        }
+    }
+
+    const OPENS: &str = "; accounts\n2026-01-01 open Assets:Bank  CAD ; main\n  importer: \"wise\"\n2026-02-01 open Equity:Opening-Balances\n";
+    /// Its opening balance, between two other entries.
+    const JOURNAL: &str = "; January\n2026-01-01 * \"Starting balance\"\n  Assets:Bank  5 CAD\n  Equity:Opening-Balances  -5 CAD\n\n2026-01-03 * \"Shop\"\n  Assets:Bank  -1 CAD\n  Equity:Other\n";
+
+    fn books(accounts: &str, journal: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let main = project(dir.path());
+        std::fs::write(dir.path().join("accounts.beancount"), accounts).unwrap();
+        std::fs::write(dir.path().join("journal.beancount"), journal).unwrap();
+        (dir, main)
+    }
+
+    fn texts(dir: &Path) -> [String; 2] {
+        ["accounts.beancount", "journal.beancount"]
+            .map(|name| std::fs::read_to_string(dir.join(name)).unwrap())
+    }
+
+    #[test]
+    fn an_opening_balance_is_set_changed_and_removed() {
+        for nl in ["\n", "\r\n"] {
+            let opens = OPENS.replace("2026-02-01", "2026-01-01").replace('\n', nl);
+            let (dir, main) = books(&opens, "");
+            let set = |opening| {
+                write(&main, &ledger::load(&main), &[], &[opening]).unwrap();
+                texts(dir.path())[0].replace(nl, "\n")
+            };
+            let text = |number: &str, date: &str| {
+                format!(
+                    "; accounts\n2026-01-01 open Assets:Bank  CAD ; main\n  importer: \"wise\"\n\n{date} * \"Starting balance\"\n  Assets:Bank  {number} CAD\n  Equity:Opening-Balances  -{number} CAD\n\n2026-01-01 open Equity:Opening-Balances\n"
+                )
+            };
+            assert_eq!(set(cents("2026-01-01", 1_250)), text("12.5", "2026-01-01"));
+            assert_eq!(set(cents("2026-01-02", 700)), text("7", "2026-01-02"));
+            // Only the blank line that set it apart from the next `open` stays.
+            let removed = set(cents("2026-01-02", 0));
+            assert_eq!(removed.replace("\n\n", "\n"), opens.replace(nl, "\n"));
+            assert_eq!(set(cents("2026-01-02", 0)), removed);
+            assert!(ledger::load(&main).openings.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_opening_balance_leaves_its_journal_when_it_changes() {
+        let (dir, main) = books(OPENS, JOURNAL);
+        let set = |opening| write(&main, &ledger::load(&main), &[], &[opening]).map(|_| ());
+        set(cents("2026-01-01", 500)).unwrap();
+        assert_eq!(texts(dir.path()), [OPENS, JOURNAL], "unchanged");
+        set(cents("2026-01-01", 600)).unwrap();
+        let [accounts, journal] = texts(dir.path());
+        assert!(accounts.contains("  Assets:Bank  6 CAD\n"));
+        // It opens as early as needed.
+        assert!(accounts.contains("2026-01-01 open Equity:Opening-Balances\n"));
+        assert_eq!(
+            journal,
+            "; January\n\n2026-01-03 * \"Shop\"\n  Assets:Bank  -1 CAD\n  Equity:Other\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_change_puts_every_file_back() {
+        let (dir, main) = books(OPENS, JOURNAL);
+        // A folder where the temp file goes: the journal is written, then not the accounts.
+        std::fs::create_dir(dir.path().join("accounts.beancount.tmp")).unwrap();
+        let ledger = ledger::load(&main);
+        let error = write(&main, &ledger, &[], &[cents("2026-01-01", 600)]);
+        assert!(error.is_err());
+        assert_eq!(texts(dir.path()), [OPENS, JOURNAL]);
+    }
+
+    #[test]
+    fn opening_balances_written_by_hand_are_not_edited() {
+        let twice = format!("{JOURNAL}\n{}", JOURNAL.replace("01-01", "01-02"));
+        let with_cost = JOURNAL.replace("5 CAD", "5 VTI {1 CAD}");
+        let three = JOURNAL.replace("-5 CAD", "-4 CAD\n  Assets:Cash  -1 CAD");
+        for journal in [twice, with_cost, three] {
+            let (dir, main) = books(OPENS, &journal);
+            let ledger = ledger::load(&main);
+            let error = write(&main, &ledger, &[], &[cents("2026-01-01", 0)]);
+            assert_eq!(
+                error.err().unwrap(),
+                "The opening balance of January 1, 2026 was written by hand. Change it in journal.beancount."
+            );
+            assert_eq!(texts(dir.path())[1], journal);
+        }
+    }
+
+    #[test]
+    fn an_account_and_its_opening_balance_are_saved_together() {
+        let (dir, main) = books(OPENS, JOURNAL);
+        let before = open("2026-01-01", &["CAD"], &[("importer", "wise")]);
+        let mut after = before.clone();
+        after.meta.insert("description".into(), "d".into());
+        // Before the account opens, or in another currency: nothing is written.
+        let mut dollars = cents("2026-01-01", 100);
+        dollars.amount.currency = "USD".into();
+        for opening in [cents("2025-12-31", 100), dollars] {
+            assert!(update(&main, &before, &after, Some(&opening)).is_err());
+            assert_eq!(texts(dir.path()), [OPENS, JOURNAL]);
+        }
+        update(&main, &before, &after, Some(&cents("2026-01-01", 100))).unwrap();
+        let ledger = ledger::load(&main);
+        assert_eq!(ledger.opens[0], after);
+        let opening = ledger.opening("Assets:Bank").unwrap();
+        assert_eq!(opening.amount, Some(cents("2026-01-01", 100).amount));
+        // Without its opening balance, it can open later.
+        let later = Open {
+            date: "2026-01-03".parse().unwrap(),
+            ..after.clone()
+        };
+        update(&main, &after, &later, Some(&cents("2026-01-01", 0))).unwrap();
+        assert!(ledger::load(&main).openings.is_empty());
     }
 }

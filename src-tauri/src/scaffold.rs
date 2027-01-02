@@ -1,7 +1,7 @@
 //! Creates a new project folder (onboarding wizard).
 
 use crate::accounts::{valid_currency, validate_open};
-use crate::import::{OPENING_BALANCES, UNCATEGORIZED, holds_money, write_journals};
+use crate::import::{OPENING_BALANCES, UNCATEGORIZED, holds_money};
 use crate::importers::{IMPORTERS, Importer};
 use crate::model::{Amount, Balance, Open, Posting, Txn, quote};
 use crate::project::{EXTENSION, FORMAT, ProjectFile};
@@ -74,7 +74,7 @@ pub fn project_folder(parent: String, title: String) -> Option<String> {
 }
 
 /// Each balance is in an asset or liability account of `accounts`, once, in a currency it takes.
-fn check_balances(balances: &[Balance], accounts: &[Open]) -> Result<(), String> {
+pub(crate) fn check_balances(balances: &[Balance], accounts: &[Open]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for Balance {
         account, amount, ..
@@ -99,7 +99,7 @@ fn check_balances(balances: &[Balance], accounts: &[Open]) -> Result<(), String>
 }
 
 /// What `balance` needs to be true from `date` on.
-fn opening_transaction(date: NaiveDate, balance: Balance) -> Txn {
+pub(crate) fn opening_transaction(date: NaiveDate, balance: Balance) -> Txn {
     let Balance {
         account, amount, ..
     } = balance;
@@ -172,7 +172,18 @@ pub fn create_project(
         .collect();
     opens.extend(accounts);
     opens.extend(categories);
-    let accounts_text: String = opens.iter().map(|o| o.to_beancount() + "\n").collect();
+    let accounts_text: String = opens
+        .iter()
+        .flat_map(|o| {
+            let balance = balances
+                .iter()
+                .find(|b| b.account == o.account && !b.amount.number.is_zero());
+            let opening = balance.map(|b| opening_transaction(start_date, b.clone()));
+            [Some(o.to_beancount()), opening.map(|t| t.to_beancount())]
+        })
+        .flatten()
+        .map(|text| text + "\n")
+        .collect();
 
     let file = root.join(format!("{}.{EXTENSION}", slug(&title)));
     let settings = ProjectFile {
@@ -184,13 +195,6 @@ pub fn create_project(
     create(&main, &ledger)?;
     create(&root.join("accounts.beancount"), &accounts_text)?;
     create(&root.join("prices.beancount"), "")?;
-    let entries = balances
-        .into_iter()
-        .filter(|b| !b.amount.number.is_zero())
-        .map(|b| opening_transaction(start_date, b).to_beancount())
-        .map(|text| (start_date, start_date, text))
-        .collect();
-    write_journals(&main, entries).map_err(|e| format!("{folder}: {e}"))?;
     create(
         &file,
         &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
@@ -368,7 +372,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(6, 0), (5, 0)]
         );
-        let ledger = crate::import::commit_import(file.clone(), files, None)
+        let ledger = crate::import::commit_import(file.clone(), files, vec![], None)
             .unwrap()
             .ledger;
         assert!(ledger.errors.is_empty(), "{:?}", ledger.errors);
@@ -391,10 +395,18 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_balance_is_not_written() {
+    fn starting_balances_are_under_their_open() {
         let dir = tempfile::tempdir().unwrap();
-        run_with(dir.path(), &[(CHEQUING, 0, "CAD")]).unwrap();
-        let journals = std::fs::read_dir(dir.path().join("Home/journals")).unwrap();
+        run_with(dir.path(), &[(CHEQUING, 120_000, "CAD"), (VISA, 0, "CAD")]).unwrap();
+        let root = dir.path().join("Home");
+        let accounts = std::fs::read_to_string(root.join("accounts.beancount")).unwrap();
+        assert!(accounts.contains(
+            "  importer: \"scotia-chequing\"\n\n2026-03-02 * \"Starting balance\"\n  \
+             Assets:Scotia:Chequing  1200 CAD\n  Equity:Opening-Balances  -1200 CAD\n\n2026-03-02 open"
+        ));
+        // A zero one is not written.
+        assert_eq!(accounts.matches("Starting balance").count(), 1);
+        let journals = std::fs::read_dir(root.join("journals")).unwrap();
         assert_eq!(journals.count(), 0);
     }
 

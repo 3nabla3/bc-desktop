@@ -1,6 +1,7 @@
 //! Minimal beancount reader: options, includes, open + metadata,
 //! transactions' date/postings, balance, price. Writers: append, and block splicing.
 
+use crate::import::{OPENING_BALANCES, holds_money, inferred, is_opening_balance};
 use crate::model::{Amount, Balance, Cost, Open, Posting, Price, Txn};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -31,6 +32,87 @@ pub struct Ledger {
     /// File of each `open`, canonical, parallel to `opens`.
     #[serde(skip)]
     pub open_files: Vec<PathBuf>,
+    /// Where each transaction starts, parallel to `txns`.
+    #[serde(skip)]
+    pub txn_places: Vec<Place>,
+    /// At most one per account.
+    pub openings: Vec<Opening>,
+}
+
+/// A canonical file and a line in it, from 0.
+pub type Place = (PathBuf, usize);
+
+/// What an account had before its first statement, written against `Equity:Opening-Balances`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Opening {
+    pub account: String,
+    pub date: NaiveDate,
+    /// None when it can't be told.
+    pub amount: Option<Amount>,
+    /// Why Beanbook can't edit it.
+    pub problem: Option<String>,
+    #[serde(skip)]
+    pub place: Place,
+}
+
+impl Ledger {
+    pub fn opening(&self, account: &str) -> Option<&Opening> {
+        self.openings.iter().find(|o| o.account == account)
+    }
+
+    fn read_openings(&self, dir: &Path) -> Vec<Opening> {
+        let mut by_account: BTreeMap<&str, Vec<(&Txn, &Place)>> = BTreeMap::new();
+        let txns = self.txns.iter().zip(&self.txn_places);
+        for (t, place) in txns.filter(|(t, _)| is_opening_balance(t)) {
+            let accounts: HashSet<&str> = t.postings.iter().map(|p| p.account.as_str()).collect();
+            for account in accounts.into_iter().filter(|a| holds_money(a)) {
+                by_account.entry(account).or_default().push((t, place));
+            }
+        }
+        by_account
+            .into_iter()
+            .filter_map(|(account, found)| {
+                let (first, place) = found.iter().min_by_key(|(t, _)| t.date)?;
+                let amounts: Option<Vec<Amount>> = found
+                    .iter()
+                    .flat_map(|(t, _)| t.postings.iter().map(move |p| (*t, p)))
+                    .filter(|(_, p)| p.account == account)
+                    .map(|(t, p)| p.amount.clone().or_else(|| inferred(t, p)?.amount))
+                    .collect();
+                let amount = amounts.and_then(|amounts| {
+                    let currency = &amounts.first()?.currency;
+                    let is_one = amounts.iter().all(|a| a.currency == *currency);
+                    is_one.then(|| Amount::new(amounts.iter().map(|a| a.number).sum(), currency))
+                });
+                let is_simple = found.len() == 1
+                    && first.postings.len() == 2
+                    && first.postings.iter().any(|p| p.account == OPENING_BALANCES)
+                    && first.postings.iter().all(|p| {
+                        let currency = p.amount.as_ref().map(|a| &a.currency);
+                        p.cost.is_none()
+                            && p.price.is_none()
+                            && currency.is_none_or(|c| {
+                                amount.as_ref().is_some_and(|amount| amount.currency == *c)
+                            })
+                    });
+                let date = first.date;
+                let problem = (!is_simple || amount.is_none()).then(|| {
+                    let file = place.0.strip_prefix(dir).unwrap_or(&place.0).display();
+                    let date = date.format("%B %-d, %Y");
+                    format!(
+                        "The opening balance of {date} was written by hand. Change it in {file}."
+                    )
+                });
+                Some(Opening {
+                    account: account.into(),
+                    date,
+                    amount,
+                    problem,
+                    place: (*place).clone(),
+                })
+            })
+            .collect()
+    }
 }
 
 /// Parse `main` and every file it includes (recursively, globs not needed).
@@ -55,6 +137,7 @@ pub fn load(main: &Path) -> Ledger {
                 .push(format!("{a} is opened in {f}; {MISPLACED_OPEN}"));
         }
     }
+    ledger.openings = ledger.read_openings(&dir);
     ledger
 }
 
@@ -115,7 +198,11 @@ fn load_file(path: &Path, l: &mut Ledger, seen: &mut HashSet<PathBuf>) -> Result
             indented(line.trim(), &cur, l)
         } else {
             cur = Cur::None;
-            top_level(line, path, &canonical, &mut cur, l, seen)
+            let found = top_level(line, path, &canonical, &mut cur, l, seen);
+            if matches!(cur, Cur::Txn) {
+                l.txn_places.push((canonical.clone(), i));
+            }
+            found
         };
         if let Err(e) = res {
             l.errors.push(format!("{}:{}: {e}", path.display(), i + 1));
