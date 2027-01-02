@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ask } from "@tauri-apps/plugin-dialog";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
 import Card from "react-bootstrap/Card";
@@ -40,14 +41,20 @@ export default function RulesCard(props: {
     };
   }, [props.project, props.ledger]);
 
-  function remove(rule: Rule) {
-    invoke<Rule[]>("remove_rule", { project: props.project, rule }).then(
-      (left) => {
-        showRules(left);
-        props.onRemoved();
-      },
-      (e) => setError(String(e)),
-    );
+  async function remove(rule: Rule) {
+    try {
+      const agreed = await ask(
+        `Remove the rule for "${title(rule)}"? Transactions already imported don't change.`,
+        { okLabel: "Remove", cancelLabel: "Cancel" },
+      );
+      if (!agreed) return;
+      showRules(
+        await invoke<Rule[]>("remove_rule", { project: props.project, rule }),
+      );
+      props.onRemoved();
+    } catch (error) {
+      setError(String(error));
+    }
   }
 
   if (!rules.length && !error) return null;
