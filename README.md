@@ -10,7 +10,8 @@ Fava.
 recognized, choose your categories, then create the project. Each recognized account gets
 its importer fields and, when the file has a running balance, its starting balance, written
 against `Equity:Opening-Balances`. Accounts can also be added by hand, and statements are
-optional.
+optional. With no recent projects, the start screen takes the statements directly: drop them
+there.
 
 With Ollama (see [Suggested categories](#suggested-categories)), the model sorts the
 merchants of your statements into a fixed list of categories, and those it is sure about are

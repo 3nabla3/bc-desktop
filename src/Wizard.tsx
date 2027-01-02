@@ -43,10 +43,14 @@ export type HandAccount = Statement & { file: string };
 
 /** Creates a project from the user's statements, in four screens. */
 export default function Wizard(props: {
+  /** Files and folders to read at once. */
+  paths: string[];
+  /** The first screen shown. */
+  step: "statements" | "accounts";
   onCreated: (project: string, setupFiles: StatementFile[]) => void;
   onCancel: () => void;
 }) {
-  const [step, setStep] = useState<Step>("statements");
+  const [step, setStep] = useState<Step>(props.step);
   const [importers, setImporters] = useState<Importer[]>([]);
 
   const [inspected, setInspected] = useState(NOTHING);
@@ -86,6 +90,7 @@ export default function Wizard(props: {
     invoke<Importer[]>("importer_fields").then(setImporters);
     // Not every computer has one.
     documentDir().then(setDocuments, () => {});
+    if (props.paths.length) inspect(props.paths);
   }, []);
 
   const page = useRef<HTMLDivElement>(null);
