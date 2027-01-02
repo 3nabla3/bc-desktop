@@ -12,7 +12,7 @@ import type { StatementFile } from "./types";
 // Which screen is shown. `project` is the path of the open .beanbook file.
 export type Screen =
   | { kind: "start"; message?: string }
-  | { kind: "wizard" }
+  | { kind: "wizard"; paths: string[]; step: "statements" | "accounts" }
   | { kind: "project"; project: string; setupFiles: StatementFile[] };
 
 function App() {
@@ -66,16 +66,21 @@ function App() {
 
   return (
     <div className="d-flex flex-column min-vh-100">
-      <Container as="main" className="py-4">
+      <Container
+        as="main"
+        className={`py-4 flex-grow-1 ${screen.kind === "start" ? "d-flex flex-column" : ""}`}
+      >
         {screen.kind === "start" && (
           <StartScreen
             message={screen.message}
             onOpen={(path) => openProject(path)}
-            onNew={() => setScreen({ kind: "wizard" })}
+            onNew={(paths, step) => setScreen({ kind: "wizard", paths, step })}
           />
         )}
         {screen.kind === "wizard" && (
           <Wizard
+            paths={screen.paths}
+            step={screen.step}
             onCreated={openProject}
             onCancel={() => setScreen({ kind: "start" })}
           />

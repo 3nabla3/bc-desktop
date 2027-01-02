@@ -1,5 +1,3 @@
-import { useEffect, useRef, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import Alert from "react-bootstrap/Alert";
 import Button from "react-bootstrap/Button";
@@ -9,6 +7,7 @@ import Spinner from "react-bootstrap/Spinner";
 import { fileName } from "./ImportView";
 import { monthRange } from "./months";
 import type { Importer, Inspected, Open, Statement } from "./types";
+import { useFileDrop } from "./useFileDrop";
 import type { HandAccount } from "./Wizard";
 
 /** What tells an account from the others of the same kind. */
@@ -46,19 +45,7 @@ export default function StatementsStep(props: {
 }) {
   const { inspected, byHand, isInspecting } = props;
   const { statements, unrecognized, errors } = inspected;
-  const [isOver, setIsOver] = useState(false);
-
-  const onAdd = useRef(props.onAdd);
-  onAdd.current = props.onAdd;
-  useEffect(() => {
-    const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
-      setIsOver(payload.type === "enter" || payload.type === "over");
-      if (payload.type === "drop") onAdd.current(payload.paths);
-    });
-    return () => {
-      unlisten.then((f) => f());
-    };
-  }, []);
+  const isOver = useFileDrop(props.onAdd);
 
   async function pick() {
     const files = await open({ multiple: true });
@@ -88,7 +75,7 @@ export default function StatementsStep(props: {
         type="button"
         className={`d-block w-100 rounded bg-body-tertiary text-body px-3 ${hasAccounts ? "py-3" : "py-5"}`}
         style={{
-          border: `2px dashed var(${isOver ? "--bs-primary" : "--bs-border-color"})`,
+          border: `2px dashed var(${isOver ? "--bs-primary-text-emphasis" : "--bs-border-color"})`,
         }}
         onClick={pick}
       >

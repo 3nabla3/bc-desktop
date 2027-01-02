@@ -6,14 +6,19 @@ import Button from "react-bootstrap/Button";
 import CloseButton from "react-bootstrap/CloseButton";
 import ListGroup from "react-bootstrap/ListGroup";
 import Stack from "react-bootstrap/Stack";
+import icon from "../src-tauri/icons/icon.svg";
 import type { RecentProject } from "./types";
+import { useFileDrop } from "./useFileDrop";
+
+type OnNew = (paths: string[], step: "statements" | "accounts") => void;
 
 export default function StartScreen(props: {
   message?: string;
   onOpen: (project: string) => void;
-  onNew: () => void;
+  onNew: OnNew;
 }) {
-  const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
+  // Undefined until loaded.
+  const [recentProjects, setRecentProjects] = useState<RecentProject[]>();
   const [loadError, setLoadError] = useState("");
   const [removeError, setRemoveError] = useState("");
   const latestLoad = useRef(0);
@@ -60,18 +65,34 @@ export default function StartScreen(props: {
     }
   }
 
+  const hasProjects = !!recentProjects?.length;
+  const isFirstRun = recentProjects?.length === 0 && !loadError;
+
   return (
-    <Stack gap={2} className="col-md-4 mx-auto mt-5">
-      {props.message && <Alert variant="danger">{props.message}</Alert>}
-      <Button onClick={props.onNew}>New project</Button>
-      <Button variant="secondary" onClick={pick}>
-        Open project
-      </Button>
-      {loadError && <Alert variant="danger">{loadError}</Alert>}
-      {removeError && <Alert variant="danger">{removeError}</Alert>}
-      {recentProjects.length > 0 && (
-        <>
-          <h2 className="h5 mt-4 mb-0">Recent projects</h2>
+    <Stack gap={4} className="col-12 col-lg-10 col-xl-8 mx-auto">
+      <header className="d-flex flex-wrap align-items-center gap-2">
+        <img src={icon} alt="" width={40} height={40} />
+        <h1 className="h4 mb-0 me-auto">Beanbook</h1>
+        <div className="d-flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={pick}>
+            Open project
+          </Button>
+          {(hasProjects || loadError) && (
+            <Button onClick={() => props.onNew([], "statements")}>
+              New project
+            </Button>
+          )}
+        </div>
+      </header>
+      {[props.message, loadError, removeError].filter(Boolean).map((error) => (
+        <Alert key={error} variant="danger" className="mb-0">
+          {error}
+        </Alert>
+      ))}
+      {isFirstRun && <DropArea onNew={props.onNew} />}
+      {hasProjects && (
+        <section>
+          <h2 className="h5">Recent projects</h2>
           <ListGroup>
             {recentProjects.map((project) => (
               <ListGroup.Item
@@ -100,8 +121,53 @@ export default function StartScreen(props: {
               </ListGroup.Item>
             ))}
           </ListGroup>
-        </>
+        </section>
       )}
     </Stack>
+  );
+}
+
+/** Starts a project from the dropped statements. */
+function DropArea({ onNew }: { onNew: OnNew }) {
+  const isOver = useFileDrop((paths) => onNew(paths, "statements"));
+
+  async function pick() {
+    const files = await open({ multiple: true });
+    if (files) onNew(files, "statements");
+  }
+
+  return (
+    <section
+      className="flex-grow-1 d-flex flex-column align-items-center justify-content-center text-center rounded bg-body-tertiary p-4"
+      style={{
+        border: `2px dashed var(${isOver ? "--bs-primary-text-emphasis" : "--bs-border-color"})`,
+      }}
+    >
+      <svg
+        className="text-primary-emphasis mb-3"
+        width="48"
+        height="48"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 4v11M7 10l5 5 5-5M4 19h16" />
+      </svg>
+      <h2 className="h3">Drop your bank statements here</h2>
+      <p className="text-body-secondary">
+        Beanbook finds the accounts in them and sets up a project. CSV and PDF
+        files work.
+      </p>
+      <div className="d-flex flex-wrap justify-content-center gap-2">
+        <Button onClick={pick}>Choose files</Button>
+        <Button variant="secondary" onClick={() => onNew([], "accounts")}>
+          Start without statements
+        </Button>
+      </div>
+    </section>
   );
 }
